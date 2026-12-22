@@ -1,0 +1,14 @@
+# Datos privados: contraseñas SSH y WiFi, usuario del gestor, dispositivos de la casa
+state/
+backups/
+
+# Datos simulados de la demo (se regeneran solos)
+demo-state/
+
+# Notas de trabajo locales (con datos de la red de casa)
+TODO.md
+notas/
+
+# Python
+__pycache__/
+*.pyc

@@ -1,0 +1,7 @@
+backups/
+__pycache__/
+*.pyc
+TODO.md
+.git/
+state/
+demo-state/

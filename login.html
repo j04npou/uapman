@@ -1,0 +1,92 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>UAP Manager · Entrar</title>
+<style>
+  :root { --bg: #f6f7f9; --panel: #fff; --text: #1d2330; --muted: #667085; --line: #e4e7ec;
+          --accent: #2563eb; --err: #b42318; --err-bg: #fdecea; }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg: #0f1218; --panel: #181c24; --text: #e6e8ec; --muted: #98a2b3; --line: #2a303b;
+            --accent: #4f8cff; --err: #f97066; --err-bg: #2e1715; }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; min-height: 100vh; display: grid; place-items: center; background: var(--bg); color: var(--text);
+         font: 15px/1.45 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+  main { width: min(380px, 92vw); background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 28px; }
+  h1 { font-size: 20px; margin: 0 0 4px; }
+  p { color: var(--muted); margin: 0 0 20px; font-size: 14px; }
+  label { display: block; font-size: 13px; color: var(--muted); margin: 14px 0 4px; }
+  input { width: 100%; font: inherit; color: var(--text); background: var(--bg); border: 1px solid var(--line);
+          border-radius: 8px; padding: 9px 11px; }
+  input:focus { outline: 2px solid var(--accent); outline-offset: -1px; }
+  button { width: 100%; margin-top: 22px; font: inherit; font-weight: 600; border: 0; border-radius: 8px; padding: 10px;
+           background: var(--accent); color: #fff; cursor: pointer; }
+  button:disabled { opacity: .6; cursor: default; }
+  #msg { margin-top: 14px; padding: 9px 11px; border-radius: 8px; background: var(--err-bg); color: var(--err); font-size: 14px; }
+  code { font-size: 13px; }
+</style>
+</head>
+<body>
+<main>
+  <h1>UAP Manager</h1>
+  <p id="intro">Cargando…</p>
+  <form id="f" hidden>
+    <label for="user">Usuario</label>
+    <input id="user" name="user" autocomplete="username" required autofocus>
+    <label for="pw">Contraseña</label>
+    <input id="pw" name="password" type="password" required>
+    <div id="rep" hidden>
+      <label for="pw2">Repite la contraseña</label>
+      <input id="pw2" name="password2" type="password">
+    </div>
+    <button id="btn" type="submit">Entrar</button>
+  </form>
+  <div id="msg" hidden role="alert"></div>
+</main>
+<script>
+const $ = (s) => document.querySelector(s);
+let mode = "login";
+function show(msg) { $("#msg").textContent = msg; $("#msg").hidden = !msg; }
+
+(async () => {
+  const s = await (await fetch("/api/session")).json();
+  if (s.user) return location.replace("/");
+  if (!s.configured && s.can_setup) {
+    mode = "setup";
+    $("#intro").textContent = "Primera vez: crea el usuario con el que entrarás al gestor.";
+    $("#user").value = "admin";
+    $("#pw").autocomplete = "new-password";
+    $("#rep").hidden = false; $("#pw2").required = true;
+    $("#btn").textContent = "Crear usuario y entrar";
+  } else if (!s.configured) {
+    $("#intro").innerHTML = "El gestor aún no tiene usuario. Créalo abriendo esta página desde el propio equipo donde corre, o con <code>docker exec -it uapman python3 server.py set-password</code>.";
+    return;
+  } else {
+    $("#intro").textContent = "Inicia sesión para gestionar los puntos de acceso.";
+    $("#pw").autocomplete = "current-password";
+  }
+  $("#f").hidden = false;
+})();
+
+$("#f").onsubmit = async (e) => {
+  e.preventDefault(); show("");
+  const f = new FormData(e.target);
+  if (mode === "setup" && f.get("password") !== f.get("password2")) return show("Las dos contraseñas no coinciden.");
+  $("#btn").disabled = true;
+  try {
+    const r = await fetch(mode === "setup" ? "/api/setup" : "/api/login", {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ user: f.get("user"), password: f.get("password") }),
+    });
+    const j = await r.json().catch(() => ({}));
+    if (r.ok) return location.replace("/");
+    show(j.error || "No se ha podido entrar.");
+    $("#pw").value = ""; $("#pw").focus();
+  } catch { show("No hay conexión con el gestor."); }
+  $("#btn").disabled = false;
+};
+</script>
+</body>
+</html>

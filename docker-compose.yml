@@ -1,0 +1,40 @@
+services:
+  uapman:
+    build:
+      context: .
+      args:
+        UID: ${UID:-1000}
+        GID: ${GID:-1000}
+    image: uapman:latest
+    container_name: uapman
+    # Proceso inicial mínimo (tini): pasa las señales al gestor y recoge los procesos ssh que terminan
+    init: true
+    # Red del host: el descubrimiento necesita ver la LAN (ARP / ip neigh).
+    network_mode: host
+    environment:
+      # 127.0.0.1 = solo este PC. Con 0.0.0.0 se abre a la LAN (pide usuario y contraseña).
+      UAPMAN_HOST: 0.0.0.0
+      UAPMAN_PORT: 8088
+    volumes:
+      - ./backups:/data/backups
+      # Usuario del gestor (auth.json, contraseña cifrada con scrypt). Debe ser del UID 1000.
+      - ./state:/data/state
+    restart: unless-stopped
+
+  # Demostración con datos simulados (4 AP, 14 dispositivos, 30 días). No se conecta a ningún AP.
+  # Solo arranca si se pide:  docker compose --profile demo up -d uapman-demo   → http://<este PC>:8089
+  # Para generar los datos de nuevo: borrar demo-state/stats.db y reiniciarla.
+  uapman-demo:
+    profiles: ["demo"]
+    image: uapman:latest
+    container_name: uapman-demo
+    init: true
+    network_mode: host
+    environment:
+      UAPMAN_HOST: 0.0.0.0
+      UAPMAN_PORT: 8089
+      UAPMAN_DEMO: "1"
+      UAPMAN_BACKUPS: /data/state/backups
+    volumes:
+      - ./demo-state:/data/state
+    restart: unless-stopped

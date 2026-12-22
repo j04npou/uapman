@@ -1,0 +1,1818 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>UAP Manager</title>
+<style>
+  :root {
+    --bg: #f6f7f9; --panel: #ffffff; --text: #1d2330; --muted: #667085;
+    --line: #e4e7ec; --accent: #2563eb; --accent-text: #fff;
+    --ok: #12805c; --ok-bg: #e7f6ef; --warn: #a15c07; --warn-bg: #fdf3e3;
+    --err: #b42318; --err-bg: #fdecea; --shadow: 0 1px 2px rgba(16,24,40,.06), 0 1px 3px rgba(16,24,40,.08);
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #0f1218; --panel: #181c24; --text: #e6e8ec; --muted: #98a2b3;
+      --line: #2a303b; --accent: #4f8cff; --accent-text: #fff;
+      --ok: #4cc38a; --ok-bg: #13281f; --warn: #f0b45b; --warn-bg: #2d2313;
+      --err: #f97066; --err-bg: #2e1715; --shadow: none;
+    }
+  }
+  * { box-sizing: border-box; }
+  [hidden] { display: none !important; }
+  :root { color-scheme: light dark; }
+  body { margin: 0; font: 15px/1.45 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+         background: var(--bg); color: var(--text); }
+  header { display: flex; align-items: center; gap: 16px; flex-wrap: wrap;
+           padding: 18px max(28px, calc((100% - 1200px) / 2 + 28px)); border-bottom: 1px solid var(--line); background: var(--panel); }
+  header h1 { font-size: 18px; margin: 0; font-weight: 650; }
+  header .sub { color: var(--muted); font-size: 13px; }
+  header .spacer { flex: 1; }
+  main { padding: 24px 28px; max-width: 1200px; margin: 0 auto; }
+  button { font: inherit; border-radius: 8px; border: 1px solid var(--line); background: var(--panel);
+           color: var(--text); padding: 8px 14px; cursor: pointer; }
+  button:hover:not(:disabled) { border-color: var(--accent); }
+  button.primary { background: var(--accent); color: var(--accent-text); border-color: var(--accent); }
+  button.danger { color: var(--err); }
+  button:disabled { opacity: .55; cursor: default; }
+  input, select { font: inherit; color: var(--text); background: var(--bg); border: 1px solid var(--line);
+                  border-radius: 8px; padding: 8px 10px; width: 100%; }
+  input:focus, select:focus { outline: 2px solid var(--accent); outline-offset: -1px; }
+  .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); gap: 16px; }
+  .card { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 16px;
+          box-shadow: var(--shadow); cursor: pointer; transition: border-color .15s; }
+  .card:hover { border-color: var(--accent); }
+  .card.sel { border-color: var(--accent); outline: 1px solid var(--accent); }
+  .card h3 { margin: 0 0 2px; font-size: 16px; display: flex; justify-content: space-between; align-items: flex-start; gap: 8px; }
+  .card h3 > span:first-child { min-width: 0; overflow-wrap: anywhere; }
+  .card .ssid { font-size: 20px; font-weight: 650; margin: 10px 0 6px; word-break: break-all; }
+  .meta { color: var(--muted); font-size: 13px; }
+  .meta b { color: var(--text); font-weight: 550; }
+  .chip { display: inline-block; font-size: 12px; font-weight: 600; padding: 2px 8px; border-radius: 999px; white-space: nowrap; background: var(--bg); color: var(--muted); }
+  .chip.ok { color: var(--ok); background: var(--ok-bg); }
+  .chip.warn { color: var(--warn); background: var(--warn-bg); }
+  .chip.err { color: var(--err); background: var(--err-bg); }
+  .empty { text-align: center; color: var(--muted); padding: 60px 20px; border: 1px dashed var(--line); border-radius: 12px; }
+  .layout { display: grid; grid-template-columns: 1fr; gap: 20px; }
+  .layout.open > section { display: none; }
+  aside { min-width: 0; }
+  aside h2 { margin: 0 0 2px; font-size: 22px; display: flex; align-items: center; gap: 10px; flex-wrap: wrap; overflow-wrap: anywhere; }
+  .ap-mini { max-width: 520px; margin: 24px auto; background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 22px 24px; box-shadow: var(--shadow); }
+  .back { border: 0; background: transparent; padding: 4px 0; margin-bottom: 10px; color: var(--accent); }
+  .ap-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 16px; flex-wrap: wrap; margin-bottom: 20px; }
+  .ap-acts { display: flex; gap: 8px; flex-wrap: wrap; }
+  .btn { display: inline-block; border: 1px solid var(--line); border-radius: 8px; padding: 8px 14px; background: var(--panel); color: var(--text); text-decoration: none; }
+  .btn:hover { border-color: var(--accent); }
+  .ap-body { display: grid; grid-template-columns: 190px minmax(0, 1fr); gap: 28px; align-items: start; }
+  .ap-nav { display: flex; flex-direction: column; gap: 2px; position: sticky; top: 16px; }
+  .ap-nav button { border: 0; background: transparent; text-align: left; padding: 9px 12px; color: var(--muted); font-weight: 550; white-space: nowrap; }
+  .ap-nav button:hover { color: var(--text); }
+  .ap-nav button[aria-current] { background: var(--panel); color: var(--text); box-shadow: var(--shadow), inset 0 0 0 1px var(--line); }
+  .dot { display: inline-block; width: 7px; height: 7px; border-radius: 50%; background: var(--accent); margin-left: 8px; vertical-align: 2px; }
+  .vh { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+  .ap-sec { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 24px 28px 28px; box-shadow: var(--shadow); }
+  .ap-sec[inert] { opacity: .55; }
+  .ap-sec h3 { margin: 0 0 4px; font-size: 18px; }
+  .ap-sec h4 { margin: 28px 0 0; padding-top: 20px; border-top: 1px solid var(--line); font-size: 15px; }
+  .ap-sec h4 + .ap-acts { margin-top: 14px; }
+  .lead { margin: 0 0 18px; color: var(--muted); font-size: 14px; }
+  .two { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0 24px; }
+  .note { background: var(--warn-bg); border-radius: 8px; padding: 10px 12px; font-size: 14px; }
+  .ferr { color: var(--err); font-size: 13px; margin-top: 4px; }
+  [aria-invalid="true"] { border-color: var(--err); }
+  .more { margin-top: 18px; font-size: 14px; } .more > summary { cursor: pointer; color: var(--accent); }
+  .nets { display: grid; gap: 10px; margin-bottom: 14px; }
+  .net { border: 1px solid var(--line); border-radius: 10px; }
+  .net-h { display: flex; align-items: center; gap: 12px; width: 100%; border: 0; background: transparent; padding: 14px 16px; text-align: left; }
+  .net-h .nn { flex: 1; min-width: 0; font-weight: 600; overflow-wrap: anywhere; }
+  .net-h .sub2 { color: var(--muted); font-weight: 400; font-size: 13px; margin-left: 10px; }
+  .net-h .tags { display: flex; gap: 6px; flex-wrap: wrap; justify-content: flex-end; }
+  .net .chip:not(.ok):not(.warn) { background: var(--bg); color: var(--muted); }
+  .net-b { padding: 2px 16px 18px; border-top: 1px solid var(--line); }
+  .chev { flex: none; width: 8px; height: 8px; border: solid var(--muted); border-width: 0 2px 2px 0; transform: rotate(45deg); margin: -4px 4px 0; }
+  .net.on .chev { transform: rotate(225deg); margin-top: 4px; }
+  .chev.r { transform: rotate(-45deg); margin: 0; }
+  .sum { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; margin-top: 16px; }
+  .sumc { text-align: left; padding: 16px; border-radius: 10px; display: flex; flex-direction: column; }
+  .sumc .st { display: flex; justify-content: space-between; align-items: center; font-weight: 600; margin-bottom: 8px; }
+  .sumc dl { display: grid; grid-template-columns: 84px minmax(0, 1fr); gap: 4px 12px; margin: 0; font-size: 14px; }
+  .sumc dt { color: var(--muted); } .sumc dd { margin: 0; overflow-wrap: anywhere; }
+  .logsrc { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 10px 14px; margin-bottom: 8px; font-size: 14px; }
+  .logsrc .grow { flex: 1; min-width: 160px; }
+  #logAps { margin-bottom: 16px; }
+  #logQ { width: auto; flex: 1; min-width: 180px; }
+  table.logs td { vertical-align: top; }
+  table.logs td:last-child { white-space: normal; overflow-wrap: anywhere; min-width: 260px; width: 100%; }
+  .log-foot { display: flex; align-items: center; gap: 14px; flex-wrap: wrap; margin-top: 12px; }
+  .ap-tools { display: flex; justify-content: flex-end; flex-wrap: wrap; gap: 8px; margin-bottom: 16px; }
+  .savebar { position: sticky; bottom: 16px; margin-top: 20px; display: flex; align-items: center; gap: 10px; background: var(--panel);
+             border: 1px solid var(--accent); border-radius: 12px; padding: 12px 16px; box-shadow: 0 6px 20px rgba(16,24,40,.14); z-index: 5; }
+  .savebar .what { flex: 1; min-width: 0; font-size: 14px; } .savebar .what span:not(.spin) { display: block; color: var(--muted); font-size: 13px; }
+  @media (max-width: 760px) {
+    .ap-body { grid-template-columns: minmax(0, 1fr); gap: 14px; }
+    .ap-nav { flex-direction: row; flex-wrap: wrap; position: static; }
+    .ap-sec { padding: 18px 16px 20px; } .two, .sum { grid-template-columns: minmax(0, 1fr); } .two > span:empty { display: none; }
+    .savebar { flex-wrap: wrap; bottom: 8px; } .savebar .what { flex-basis: 100%; }
+  }
+  .field { margin: 14px 0; }
+  .field label { display: block; font-size: 13px; font-weight: 600; margin-bottom: 5px; }
+  .hint { font-size: 13px; color: var(--muted); }
+  .field .hint { font-size: 12px; margin-top: 4px; }
+  .dlg-head .sub { font-size: 13px; color: var(--muted); }
+  .row { display: flex; gap: 8px; align-items: center; }
+  .row > * { flex: 1; }
+  .field label.check { display: flex; align-items: center; gap: 8px; font-size: 14px; }
+  .check input { width: 16px; height: 16px; margin: 0; flex: none; }
+  .actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 18px; padding-top: 16px; border-top: 1px solid var(--line); }
+  .ro { display: grid; grid-template-columns: auto 1fr; gap: 4px 12px; font-size: 13px; margin-top: 12px; }
+  .ro dt { color: var(--muted); } .ro dd { margin: 0; word-break: break-all; }
+  .add { display: flex; gap: 8px; align-items: center; }
+  .add input { width: 150px; }
+  #toast { position: fixed; bottom: 20px; left: 50%; transform: translateX(-50%); background: var(--text);
+           color: var(--bg); padding: 10px 16px; border-radius: 10px; font-size: 14px; opacity: 0;
+           transition: opacity .2s; pointer-events: none; max-width: 90vw; }
+  #toast.show { opacity: 1; }
+  .spin { display: inline-block; width: 14px; height: 14px; border: 2px solid currentColor; border-right-color: transparent;
+          border-radius: 50%; animation: s .7s linear infinite; vertical-align: -2px; margin-right: 6px; }
+  .acc { margin-top: 22px; padding-top: 14px; border-top: 1px solid var(--line, #8884); }
+  .acc h3 { margin: 0 0 4px; font-size: 15px; }
+  header .user { display: flex; align-items: center; gap: 8px; color: var(--muted); font-size: 13px; }
+  dialog { border: 1px solid var(--line); border-radius: 12px; background: var(--panel); color: var(--text); padding: 22px; width: min(380px, 92vw); }
+  dialog::backdrop { background: rgba(0,0,0,.35); }
+  dialog h3 { margin: 0 0 10px; }
+  .drift { margin: 4px 0 16px; padding: 12px 14px; border-radius: 10px; font-size: 14px; }
+  .drift.ok { background: var(--ok-bg); color: var(--ok); }
+  .drift.warn { background: var(--warn-bg); color: var(--text); border: 1px solid var(--warn); }
+  .drift table { width: 100%; table-layout: fixed; border-collapse: collapse; margin: 8px 0; font-size: 13px; }
+  .drift th:first-child { width: 170px; }
+  .drift th, .drift td { text-align: left; vertical-align: top; overflow-wrap: anywhere; white-space: pre-line; padding: 6px; border-bottom: 1px solid var(--line); }
+  .drift th { color: var(--muted); font-weight: 600; }
+  .drift details { margin-top: 6px; font-size: 12px; }
+  .keys { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 300px), 1fr)); gap: 2px 16px; max-height: 200px; overflow-y: auto;
+    margin-top: 6px; padding: 8px 10px; border: 1px solid var(--line); border-radius: 8px; font-size: 12px; overflow-wrap: anywhere; }
+  .drift .actions { margin-top: 8px; padding-top: 8px; }
+  .xnets { margin: 0 0 6px; font-size: 14px; overflow-wrap: anywhere; }
+  textarea { width: 100%; font: 13px/1.4 ui-monospace, monospace; color: var(--text); background: var(--bg);
+             border: 1px solid var(--line); border-radius: 8px; padding: 8px; }
+
+  .tabs { display: flex; gap: 4px; margin-left: 16px; }
+  .tabs button { border: 0; background: transparent; padding: 8px 12px; border-radius: 8px; color: var(--muted); font-weight: 600; }
+  .tabs button[aria-selected="true"] { background: var(--bg); color: var(--text); }
+  .viz-root {
+    --surface-1: #ffffff; --ink-1: #191919; --ink-2: #666666; --grid: #e7e7e7; --axis: #c2c2c2;
+    --s1: #257de0; --s2: #f47230; --s3: #00b894; --s4: #f2a600; --s5: #ee7fac; --s6: #008a17; --s7: #6a4ce2; --s8: #ec4647;
+    --good: #0aac23; --warning: #fbb315; --serious: #f18a59; --critical: #dc3c3d;
+  }
+  @media (prefers-color-scheme: dark) {
+    .viz-root {
+      --surface-1: #191919; --ink-1: #efefef; --ink-2: #9c9c9c; --grid: #303030; --axis: #474747;
+      --s1: #338ced; --s2: #e76624; --s3: #00a888; --s4: #d28e05; --s5: #e24d8b; --s6: #0aac23; --s7: #9887ef; --s8: #eb6263;
+    }
+  }
+  .filters { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; margin-bottom: 18px; }
+  .filters select { width: auto; min-width: 200px; }
+  .seg { display: inline-flex; border: 1px solid var(--line); border-radius: 8px; overflow: hidden; }
+  .seg button { border: 0; border-radius: 0; padding: 7px 12px; background: var(--panel); }
+  .seg button + button { border-left: 1px solid var(--line); }
+  .seg button.on { background: var(--accent); color: var(--accent-text); }
+  .tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); gap: 12px; margin-bottom: 18px; }
+  .tile { background: var(--surface-1); border: 1px solid var(--line); border-radius: 12px; padding: 14px 16px; }
+  .tile .l { color: var(--ink-2); font-size: 13px; }
+  .tile .v { font-size: 28px; font-weight: 600; color: var(--ink-1); margin-top: 2px; }
+  .tile .d { color: var(--ink-2); font-size: 13px; }
+  .charts { display: grid; grid-template-columns: repeat(auto-fit, minmax(340px, 1fr)); gap: 12px; }
+  .chart { margin: 0; background: var(--surface-1); border: 1px solid var(--line); border-radius: 12px; padding: 14px 16px 10px; transition: opacity .2s; }
+  .chart.loading, .tiles.loading, .tablewrap.loading { opacity: .55; }
+  .chart h3 { margin: 0; font-size: 15px; color: var(--ink-1); }
+  .chart .csub { color: var(--ink-2); font-size: 13px; margin-bottom: 6px; }
+  .legend { display: flex; flex-wrap: wrap; gap: 14px; font-size: 13px; color: var(--ink-2); margin: 4px 0 6px; }
+  .legend i { display: inline-block; width: 14px; height: 2px; vertical-align: middle; margin-right: 6px; border-radius: 1px; }
+  .chart > svg { display: block; width: 100%; overflow: visible; }   /* solo la gráfica: los iconos de las tablas conservan su tamaño */
+  .chart > svg:focus { outline: none; }
+  .chart > svg:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: 4px; }
+  .chart .empty-c { color: var(--ink-2); padding: 40px 0; text-align: center; font-size: 14px; }
+  .chart details { font-size: 13px; color: var(--ink-2); margin-top: 6px; }
+  .chart details table { margin-top: 6px; }
+  #tip { position: fixed; z-index: 50; pointer-events: none; background: var(--panel); color: var(--text); border: 1px solid var(--line);
+         border-radius: 8px; padding: 8px 10px; font-size: 13px; box-shadow: 0 4px 14px rgba(0,0,0,.12); min-width: 150px; }
+  #tip .t { color: var(--muted); margin-bottom: 4px; }
+  #tip .r { display: flex; align-items: center; gap: 8px; white-space: nowrap; }
+  #tip .r i { width: 12px; height: 2px; border-radius: 1px; flex: none; }
+  #tip .r b { font-variant-numeric: tabular-nums; } #tip .r span { color: var(--muted); }
+  h2.sec { font-size: 16px; margin: 26px 0 10px; }
+  .hint-s { margin: -4px 0 10px; color: var(--ink-2); font-size: 13px; }
+  .badge { display: inline-block; min-width: 18px; padding: 1px 6px; margin-left: 6px; border-radius: 9px; font-size: 12px;
+           background: var(--critical, #dc3c3d); color: #fff; text-align: center; }
+  .badge.warning { background: #fbb315; color: #0b0b0b; }
+  #alerts { display: grid; gap: 8px; margin-bottom: 14px; }
+  #alerts:empty { display: none; }
+  .alert { display: flex; align-items: center; gap: 10px; background: var(--surface-1); border: 1px solid var(--line);
+           border-left: 4px solid var(--warning); border-radius: 10px; padding: 10px 14px; font-size: 14px; color: var(--ink-1); }
+  .alert svg { flex: none; }
+  .alert.critical { border-left-color: var(--critical); }
+  .alert .lvl { font-weight: 600; } .alert .when { margin-left: auto; color: var(--ink-2); font-size: 13px; white-space: nowrap; }
+  #clientTable tr[data-mac] { cursor: pointer; }
+  #clientTable tr[data-mac]:hover td, #clientTable tr[data-mac]:focus td { background: var(--bg); }
+  #clientTable tr[data-mac]:focus { outline: 2px solid var(--accent); outline-offset: -2px; }
+  #clientTable tr.gone td { color: var(--ink-2); }
+  dialog.wide { width: min(980px, 96vw); max-width: none; }
+  dialog.big { width: min(1300px, 97vw); }
+  dialog.big .dlg-head { margin-bottom: 6px; }
+  .zoomable > svg { cursor: zoom-in; }
+  .nb-plot > svg { display: block; width: 100%; overflow: visible; }
+  .l2 { display: block; color: var(--ink-2); font-size: 12px; margin-top: 1px; }
+  table.nbt td, #clientTable td, #apTable td { vertical-align: top; padding-top: 7px; padding-bottom: 7px; }
+  .l2.ind { padding-left: 18px; }   /* alineada con el nombre, después del punto de color */
+  dialog.wide .viz-root { display: grid; gap: 12px; }
+  .dlg-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; margin-bottom: 12px; }
+  .dlg-head h3 { margin: 0; } .dlg-head button { border: 0; background: transparent; font-size: 18px; padding: 4px 8px; }
+  .settings { max-width: 720px; margin: 0 auto; }
+  #setView > h2.sec, #logView > h2.sec { margin-top: 0; }
+  .set-card { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 16px 20px; margin-bottom: 12px; }
+  .set-card .field + .field { border-top: 1px solid var(--line); padding-top: 12px; }
+  .set-card .def { color: var(--muted); font-size: 12px; }
+  .set-actions { display: flex; gap: 8px; }
+  .set-card h3 { margin: 0 0 4px; font-size: 15px; }
+  .set-card .inline { display: flex; align-items: center; gap: 8px; }
+  .set-card input[type=number] { width: 90px; }
+  .set-card .actions { display: flex; gap: 8px; }
+  .cli-note { margin-top: 6px; font-size: 14px; color: var(--ink-1, inherit); white-space: pre-wrap; }
+  .cli-note:empty { display: none; }
+  .alias-box { margin: 0 0 12px; border: 1px solid var(--line); border-radius: 10px; padding: 8px 12px; }
+  .alias-box summary { cursor: pointer; font-weight: 600; font-size: 14px; }
+  .alias-form .field { margin: 10px 0; }
+  .alias-form input, .alias-form textarea { width: 100%; font: inherit; }
+  .alias-form .actions { display: flex; gap: 8px; margin-top: 8px; }
+  #aliasWarn { font-size: 13px; color: var(--muted); border-left: 3px solid #fbb315; padding: 4px 8px; margin: 6px 0; }
+  .orig { color: var(--ink-2); font-weight: 400; }
+  #neigh { grid-template-columns: repeat(auto-fit, minmax(min(100%, 480px), 1fr)); }
+  #statsNote { font-size: 13px; color: var(--muted); }
+  #clientTable th, #clientTable td { padding-left: 8px; padding-right: 8px; }
+  .nb-head { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+  .nb-head h3 { margin-right: auto; }
+  .nb-rec { font-size: 14px; color: var(--ink-1); margin: 6px 0 12px; }
+  .nb-rec button { display: block; margin: 8px 0 4px; padding: 5px 10px; font-size: 13px; }
+  .tag { display: inline-block; padding: 0 6px; border-radius: 6px; border: 1px solid var(--line); font-size: 12px; color: var(--ink-2); margin-left: 6px; }
+  details.events summary { cursor: pointer; list-style: none; }
+  details.events summary::-webkit-details-marker { display: none; }
+  details.events summary h2::before { content: "▸ "; color: var(--ink-2); }
+  details.events[open] summary h2::before { content: "▾ "; }
+  .tablewrap { overflow-x: auto; background: var(--surface-1); border: 1px solid var(--line); border-radius: 12px; transition: opacity .2s; }
+  table.data { width: 100%; border-collapse: collapse; font-size: 13.5px; }
+  table.data th { text-align: left; color: var(--ink-2); font-weight: 600; padding: 9px 10px; border-bottom: 1px solid var(--line); white-space: nowrap; }
+  table.data td { padding: 8px 10px; border-bottom: 1px solid var(--line); white-space: nowrap; font-variant-numeric: tabular-nums; }
+  table.data tr:last-child td { border-bottom: 0; }
+  table.data td.num, table.data th.num { text-align: right; }
+  .sortbtn { all: unset; cursor: pointer; position: relative; border-radius: 4px; }
+  .sortbtn:hover span:first-child { color: var(--text); text-decoration: underline; text-underline-offset: 3px; }
+  .sortbtn:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+  /* la flecha va en el margen de la cabecera: no ensancha la columna (en las numéricas, a la izquierda) */
+  .sortbtn .arrow { position: absolute; left: 100%; top: 50%; transform: translateY(-50%); margin-left: 2px; font-size: 9px; color: var(--accent); }
+  .sortbtn.rev .arrow { left: auto; right: 100%; margin: 0 2px 0 0; }
+  th[aria-sort="ascending"], th[aria-sort="descending"] { color: var(--text); }
+  .key { display: inline-block; width: 10px; height: 10px; border-radius: 50%; margin-right: 8px; vertical-align: -1px; }
+  .st { display: inline-flex; align-items: center; gap: 6px; }
+  .st svg { flex: none; }
+  .muted { color: var(--ink-2); }
+  @keyframes s { to { transform: rotate(360deg); } }
+  @media (max-width: 1099px) { header { gap: 12px; } header .tabs { margin-left: 0; } header .user #who { display: none; } }
+  @media (min-width: 748px) and (max-width: 1099px) { .charts:not(#neigh) > :last-child:nth-child(odd) { grid-column: 1 / -1; } }
+  @media (max-width: 760px) {
+    header { padding: 14px 16px; gap: 10px 16px; } main { padding: 18px 16px; }
+    header .spacer { display: none; } header .user { margin-left: auto; }
+    header .tabs { order: 3; width: 100%; gap: 0; overflow-x: auto; scrollbar-width: none; }
+    .tabs button { padding: 8px 4px; font-size: 13px; white-space: nowrap; flex: none; } .tabs .badge { margin-left: 4px; }
+    header .user #who { display: none; } header .user button { padding: 6px 8px; font-size: 12px; }
+    .ap-tools .add { flex: 1; } .ap-tools .add input { flex: 1; min-width: 90px; }
+    .filters select { flex: 1; min-width: 140px; }
+    .alert { flex-wrap: wrap; } .alert > :not(svg):not(.lvl):not(.when) { flex: 1; min-width: 0; } .alert .when { width: 100%; margin-left: 24px; }
+    .logsrc { align-items: flex-start; }
+    /* registros: los datos en una línea y el mensaje entero debajo */
+    table.logs thead { display: none; } table.logs, table.logs tbody { display: block; }
+    table.logs tr { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 10px; padding: 9px 12px; border-bottom: 1px solid var(--line); }
+    table.logs tr:last-child { border-bottom: 0; } table.logs td { border: 0; padding: 0; color: var(--ink-2); }
+    table.logs td:last-child { flex: 0 0 100%; min-width: 0; color: var(--ink-1); }
+  }
+  @media (max-width: 480px) { header .tabs { justify-content: space-between; } }
+  @media (max-width: 600px) {
+    /* diferencias: cada ajuste en un bloque, con los dos valores uno debajo del otro */
+    .drift tr:first-child { display: none; } .drift table, .drift tbody, .drift tr, .drift td { display: block; }
+    .drift tr { padding: 8px 0; border-bottom: 1px solid var(--line); } .drift td { border: 0; padding: 1px 0; }
+    .drift td:first-child { font-weight: 600; } .drift td[data-c] { display: grid; grid-template-columns: 104px minmax(0, 1fr); gap: 8px; }
+    .drift td[data-c]::before { content: attr(data-c); color: var(--muted); }
+    .drift .actions button { flex: 1 1 100%; }
+  }
+</style>
+</head>
+<body>
+<header>
+  <div>
+    <h1>UAP Manager</h1>
+    <div class="sub" id="scanned">Gestión de APs UniFi por SSH, sin controlador</div>
+  </div>
+  <nav class="tabs" role="tablist">
+    <button type="button" role="tab" id="tabAps" aria-selected="true">Puntos de acceso</button>
+    <button type="button" role="tab" id="tabStats" aria-selected="false">Estadísticas<span class="badge" id="alertBadge" hidden></span></button>
+    <button type="button" role="tab" id="tabLog" aria-selected="false" hidden>Registros</button>
+    <button type="button" role="tab" id="tabSet" aria-selected="false">Ajustes</button>
+  </nav>
+  <div class="spacer"></div>
+  <div class="user">
+    <span id="who"></span>
+    <button type="button" id="pwBtn" title="Cambiar la contraseña del gestor">Contraseña</button>
+    <button type="button" id="logoutBtn">Salir</button>
+  </div>
+</header>
+<dialog id="pwDlg">
+  <form id="pwForm" method="dialog">
+    <h3>Contraseña del gestor</h3>
+    <div class="field"><label for="p-cur">Contraseña actual</label><input id="p-cur" name="current" type="password" autocomplete="current-password" required></div>
+    <div class="field"><label for="p-new">Nueva</label><input id="p-new" name="password" type="password" autocomplete="new-password" required></div>
+    <div class="field"><label for="p-new2">Repítela</label><input id="p-new2" name="password2" type="password" autocomplete="new-password" required></div>
+    <div class="hint">Se cerrarán las sesiones abiertas en otros navegadores.</div>
+    <div class="actions"><button class="primary" type="submit" id="pwSave">Guardar</button><button type="button" id="pwCancel">Cancelar</button></div>
+  </form>
+</dialog>
+
+<main>
+  <section id="logView" class="viz-root" hidden>
+    <h2 class="sec">Registros</h2>
+    <div id="logAps"></div>
+    <form class="filters" id="logFilters">
+      <select id="logAp" aria-label="Punto de acceso"><option value="">Todos los AP</option></select>
+      <select id="logLevel" aria-label="Gravedad"><option value="7">Todos los mensajes</option><option value="4">Avisos y errores</option><option value="3">Solo errores</option></select>
+      <input id="logQ" type="search" placeholder="Buscar texto, MAC o alias…" aria-label="Buscar en los registros" maxlength="100">
+    </form>
+    <div class="tablewrap"><table class="data logs" id="logTable"></table></div>
+    <div class="log-foot"><button type="button" id="logMore" hidden>Cargar más antiguos</button><span class="meta" id="logNote"></span></div>
+  </section>
+  <section id="setView" class="settings" hidden>
+    <h2 class="sec">Ajustes</h2>
+    <form id="setForm">
+      <div id="setFields"></div>
+      <div class="actions set-actions"><button class="primary" type="submit" id="setSave">Guardar</button><button type="button" id="setDefault">Poner los valores por defecto</button></div>
+    </form>
+  </section>
+  <section id="statsView" class="viz-root" hidden>
+    <div class="filters">
+      <div class="seg" role="radiogroup" aria-label="Periodo" id="rangeSeg">
+        <button type="button" data-r="3600">Última hora</button><button type="button" data-r="86400" class="on">24 horas</button>
+        <button type="button" data-r="604800">7 días</button><button type="button" data-r="2592000">30 días</button>
+      </div>
+      <select id="apFilter" aria-label="Punto de acceso"><option value="">Todos los AP</option></select>
+      <span class="sub" id="statsNote"></span>
+    </div>
+    <div id="alerts"></div>
+    <div class="tiles" id="tiles"></div>
+    <div class="charts">
+      <figure class="chart" id="chClients"></figure>
+      <figure class="chart" id="chTraffic"></figure>
+      <figure class="chart" id="chCu"></figure>
+    </div>
+    <h2 class="sec">Puntos de acceso</h2>
+    <div class="tablewrap"><table class="data" id="apTable"></table></div>
+    <h2 class="sec">Clientes <span class="sub" id="clientCount"></span></h2>
+    <p class="sub hint-s">Pulsa en un cliente para ver su historial de señal y tráfico.</p>
+    <div class="tablewrap"><table class="data" id="clientTable"></table></div>
+    <h2 class="sec">Redes vecinas y canal</h2>
+    <p class="sub hint-s">Las barras muestran la interferencia que oye cada AP en cada canal: cuanto más alta, peor. Los canales 1, 6 y 11 no se solapan entre sí.</p>
+    <div class="charts" id="neigh"></div>
+    <details class="events" id="eventsBox">
+      <summary><h2 class="sec">Historial de alertas y eventos <span class="sub">(últimos 7 días)</span></h2></summary>
+      <div class="tablewrap"><table class="data" id="eventTable"></table></div>
+    </details>
+  </section>
+  <dialog id="cliDlg" class="wide" aria-labelledby="cliTitle">
+    <div class="dlg-head"><div><h3 id="cliTitle"></h3><div class="sub" id="cliSub"></div><div class="cli-note" id="cliNote"></div></div><button type="button" id="cliClose" aria-label="Cerrar">✕</button></div>
+    <details class="alias-box" id="aliasBox">
+      <summary>Editar alias y nota</summary>
+      <form id="aliasForm" class="alias-form">
+        <div class="field"><label for="a-alias">Alias</label><input id="a-alias" name="alias" maxlength="60" autocomplete="off" placeholder="p. ej. Móvil de Joan"></div>
+        <div class="field"><label for="a-note">Nota</label><textarea id="a-note" name="note" maxlength="500" rows="2" placeholder="De quién es, dónde está, para qué sirve…"></textarea></div>
+        <div class="hint" id="aliasWarn" hidden></div>
+        <div class="actions"><button class="primary" type="submit">Guardar</button><button type="button" id="aliasClear">Quitar alias y nota</button></div>
+      </form>
+    </details>
+    <div class="viz-root"><figure class="chart" id="chCliAp"></figure><figure class="chart" id="chCliSig"></figure><figure class="chart" id="chCliTr"></figure></div>
+  </dialog>
+  <dialog id="chartDlg" class="wide big" aria-label="Gráfica ampliada">
+    <div class="dlg-head"><div class="sub" id="chartWhere"></div><button type="button" id="chartClose" aria-label="Cerrar">✕</button></div>
+    <div class="viz-root"><figure class="chart" id="chBig"></figure></div>
+  </dialog>
+  <div class="layout" id="layout">
+    <section>
+      <div class="ap-tools">
+        <form class="add" id="addForm">
+          <input id="addIp" placeholder="Añadir IP…" aria-label="Añadir AP por IP">
+          <button type="submit">Añadir</button>
+        </form>
+        <button class="primary" id="scanBtn">Buscar APs</button>
+      </div>
+      <div class="grid" id="grid"></div>
+      <div class="empty" id="empty">Pulsa <b>Buscar APs</b> para encontrar los puntos de acceso UniFi de tu red.</div>
+    </section>
+    <aside id="panel" hidden></aside>
+  </div>
+</main>
+<div id="toast" role="status"></div>
+<div id="tip" role="tooltip" hidden></div>
+
+<script>
+const $ = (s) => document.querySelector(s);
+const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+let aps = [], selected = null, locating = new Set();
+
+function toast(msg, ms = 3500) {
+  const t = $("#toast"); t.textContent = msg; t.classList.add("show");
+  clearTimeout(t._h); t._h = setTimeout(() => t.classList.remove("show"), ms);
+}
+async function api(path, body) {
+  const r = await fetch(path, body ? { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) } : {});
+  if (r.status === 401) { location.reload(); throw new Error("sesión caducada"); }
+  const j = await r.json().catch(() => ({ error: "respuesta no válida" }));
+  if (!r.ok) throw new Error(j.error || r.statusText);
+  return j;
+}
+fetch("/api/session").then((r) => r.json()).then((s) => { $("#who").textContent = s.user || ""; });
+$("#logoutBtn").onclick = async () => { await fetch("/api/logout", { method: "POST" }); location.reload(); };
+$("#pwBtn").onclick = () => { $("#pwForm").reset(); $("#pwDlg").showModal(); };
+$("#pwCancel").onclick = () => $("#pwDlg").close();
+$("#pwForm").onsubmit = async (e) => {
+  e.preventDefault();
+  const f = new FormData(e.target);
+  if (f.get("password") !== f.get("password2")) return toast("Las dos contraseñas no coinciden");
+  try {
+    await api("/api/password", { current: f.get("current"), password: f.get("password") });
+    $("#pwDlg").close(); toast("Contraseña del gestor cambiada");
+  } catch (err) { toast("No se pudo cambiar: " + err.message, 5000); }
+};
+
+function uptime(s) {
+  const d = Math.floor(s / 86400), h = Math.floor(s % 86400 / 3600), m = Math.floor(s % 3600 / 60);
+  return d ? `${d} d ${h} h` : h ? `${h} h ${m} min` : `${m} min`;
+}
+function chip(ap) {
+  if (ap.status === "checking") return '<span class="chip">Comprobando…</span>';
+  if (ap.status === "offline") return '<span class="chip err">Sin conexión</span>';
+  if (ap.status === "auth") return '<span class="chip warn">Credenciales</span>';
+  if (ap.status === "error") return '<span class="chip err">Error</span>';
+  const n = ap.inv ? ap.inv.drift.length : 0;
+  if (n) return `<span class="chip warn">Difiere (${n})</span>`;
+  if (ap.factory) return '<span class="chip warn">De fábrica</span>';
+  return ap.inv ? '<span class="chip ok">Coincide</span>' : '<span class="chip ok">Configurado</span>';
+}
+function ago(iso) {
+  if (!iso) return "nunca";
+  if (!/(Z|[+-]\d\d:\d\d)$/.test(iso)) iso += "Z";   // guardadas antes del 19-12-2026: iban en UTC y sin decirlo
+  const s = (Date.now() - new Date(iso)) / 1000;
+  return s < 90 ? "hace un momento" : s < 5400 ? `hace ${Math.round(s / 60)} min` : s < 129600 ? `hace ${Math.round(s / 3600)} h` : `hace ${Math.round(s / 86400)} días`;
+}
+
+// Nombre a mostrar: el que se le haya puesto al AP; si no tiene (UBNT de serie), el modelo.
+const named = (ap) => ap.hostname && ap.hostname !== "UBNT";
+const title = (ap) => named(ap) ? ap.hostname : (ap.model || "AP sin identificar");
+
+let gridHtml = "", apsRev = 0;   // apsRev cambia con cada acción que toca la lista: descarta respuestas ya viejas
+function render() { apsRev++; renderGrid(); renderPanel(); }
+function renderGrid() {
+  $("#empty").hidden = aps.length > 0;
+  const html = aps.map((ap, i) => `
+    <div class="card ${selected === ap.ip ? "sel" : ""}" data-i="${i}" tabindex="0">
+      <h3><span>${esc(title(ap))}</span>${ap.status === "ok" && dirtyKeys(ap).length ? '<span class="chip warn">Sin guardar</span>' : chip(ap)}</h3>
+      <div class="meta">${named(ap) ? esc(ap.model) + " · " : ""}${esc(ap.ip)}${ap.mac ? " · " + esc(ap.mac) : ""}</div>
+      ${ap.status === "ok" ? `
+        <div class="ssid">${esc(ap.ssid)} ${ap.hidden ? '<span class="chip warn">oculta</span>' : ""}</div>
+        ${ap.adv?.nets?.length ? `<div class="xnets">+ ${ap.adv.nets.map((x) => esc(x.ssid) + (x.guest && !/invitad/i.test(x.ssid) ? " (invitados)" : "")).join(" · ")}</div>` : ""}
+        <div class="meta">Canal <b>${ap.channel === "0" ? "auto" : esc(ap.channel)}</b> · ${esc(ap.country_name)} · encendido ${uptime(ap.uptime)}</div>
+      ` : ap.status === "checking" ? `<div class="meta" style="margin-top:10px">Guardado · comprobando si responde…</div>`
+        : ap.status === "offline" ? `<div class="meta" style="margin-top:10px">${esc(ap.error || "Sin conexión")} · visto por última vez ${ago(ap.last_seen)}</div>`
+        : `<div class="meta" style="margin-top:10px">${esc(ap.error === "auth" ? "Usuario o contraseña SSH incorrectos" : ap.error)}</div>`}
+    </div>`).join("");
+  if (html === gridHtml) return;
+  const foc = document.activeElement?.closest?.("#grid .card")?.dataset.i;
+  $("#grid").innerHTML = gridHtml = html;
+  if (foc !== undefined) document.querySelector(`#grid .card[data-i="${foc}"]`)?.focus();
+  document.querySelectorAll("#grid .card").forEach((c) => {
+    const open = () => select(aps[c.dataset.i].ip);
+    c.onclick = open; c.onkeydown = (e) => { if (e.key === "Enter") open(); };
+  });
+}
+
+// ---- Estado de los AP al día, mientras se ve esta pestaña ----
+// Cada 30 s; cada 10 s si alguno no responde, para ver pronto que ha vuelto. Los datos se cambian dentro del
+// mismo objeto (los formularios abiertos lo usan) y nunca se redibuja lo que se está escribiendo.
+let apTimer = null, apPolling = false;
+const apsVisible = () => !document.hidden && !$("#layout").hidden;
+function planAps(ms) { clearTimeout(apTimer); apTimer = setTimeout(pollAps, ms ?? (aps.some((a) => a.status !== "ok") ? 10000 : 30000)); }
+async function pollAps() {
+  if (apPolling) return;
+  if (!apsVisible() || saving || logBusy) return planAps();   // durante un guardado ya se vigila ese AP
+  apPolling = true;
+  const rev = apsRev;
+  try {
+    const r = await api("/api/inventory/refresh");
+    if (rev === apsRev && !saving && !logBusy) mergeAps(r.aps);
+  } catch { /* gestor parado o sin red: se vuelve a intentar */ }
+  apPolling = false; planAps();
+}
+function mergeAps(list) {
+  const cur = aps.find((a) => a.ip === selected), was = cur && { status: cur.status, base: JSON.stringify(baseOf(cur)), drift: driftBox(cur) };
+  for (const a of list) {
+    const old = aps.find((x) => x.mac === a.mac);
+    if (!old) { aps.push(a); continue; }
+    if (old === cur) selected = a.ip;   // puede haber cambiado de IP
+    Object.assign(old, { error: undefined }, a);
+  }
+  const on = list.filter((a) => a.status === "ok").length;
+  $("#scanned").textContent = `${list.length} AP(s) guardado(s), ${on} en línea`;
+  renderGrid();
+  if (!cur) return;
+  const sec = $("#apSec"), busy = sec && (sec.contains(document.activeElement) || dirtyKeys(cur).length > 0);
+  if (!sec || (cur.status !== "ok" && !busy)) {   // aviso de «sin conexión» o credenciales: solo si cambia algo
+    if (cur.status !== was.status || cur.status === "offline") renderPanel();
+    return;
+  }
+  drawHead(cur);
+  if (cur.status !== "ok") return;
+  if (driftBox(cur) !== was.drift) drawDrift(cur);
+  if (!busy && apSec !== "acceso" && (apSec === "resumen" || JSON.stringify(baseOf(cur)) !== was.base)) drawSec(cur);
+}
+document.addEventListener("visibilitychange", () => { if (apsVisible()) planAps(0); });
+
+function renderPanel() {
+  const p = $("#panel"), ap = aps.find((a) => a.ip === selected);
+  $("#layout").classList.toggle("open", !!ap);
+  p.hidden = !ap;
+  if (!ap) return;
+  if (ap.status === "offline" || ap.status === "checking") {
+    p.innerHTML = `<div class="ap-mini">
+      <h2>${esc(title(ap))}</h2>
+      <div class="meta">${esc(ap.model)} · ${esc(ap.mac)}</div>
+      <dl class="ro">
+        <dt>Estado</dt><dd>${ap.status === "checking" ? "Comprobando…" : esc(ap.error || "Sin conexión")}</dd>
+        <dt>Última IP</dt><dd>${esc(ap.ip)}</dd>
+        <dt>Visto</dt><dd>${ago(ap.last_seen)}</dd>
+        <dt>Firmware</dt><dd>${esc(ap.firmware)}</dd>
+      </dl>
+      <div class="meta" style="margin-top:14px">Sus credenciales y su configuración siguen guardadas. Cuando vuelva a la red aparecerá en línea.</div>
+      <div class="actions"><button type="button" class="danger" id="forgetBtn">Olvidar este AP</button><button type="button" id="closeBtn">Cerrar</button></div></div>`;
+    $("#forgetBtn").onclick = () => forget(ap);
+    $("#closeBtn").onclick = () => select(null);
+    return;
+  }
+  if (ap.status !== "ok") {
+    p.innerHTML = `<div class="ap-mini">
+      <h2>${esc(ap.ip)}</h2>
+      <div class="meta">${ap.status === "auth" ? "Introduce las credenciales SSH del AP." : esc(ap.error)}</div>
+      <form id="credForm">
+        <div class="field"><label>Usuario SSH</label><input name="user" value="ubnt" autocomplete="off"></div>
+        <div class="field"><label>Contraseña SSH</label><input name="password" type="password" autocomplete="off"></div>
+        <div class="actions"><button class="primary" type="submit">Conectar</button><button type="button" id="closeBtn">Cerrar</button></div>
+      </form></div>`;
+    $("#credForm").onsubmit = async (e) => {
+      e.preventDefault();
+      const f = new FormData(e.target);
+      try { upsert({ ...(await api("/api/ap/creds", { ip: ap.ip, user: f.get("user"), password: f.get("password") })), status: "ok" }); toast("Conectado"); }
+      catch (err) { toast(err.message === "auth" ? "Credenciales incorrectas" : err.message); }
+    };
+    $("#closeBtn").onclick = () => select(null);
+    return;
+  }
+  if (!SECS.some(([k]) => k === apSec)) apSec = "resumen";
+  p.innerHTML = `
+    <button type="button" class="back" id="closeBtn">← Puntos de acceso</button>
+    <div class="ap-head">
+      <div id="apTitle"></div>
+      <div class="ap-acts">
+        <button type="button" id="locBtn" title="Hace parpadear el LED para encontrar el AP">${locating.has(ap.ip) ? "Dejar de localizar" : "Localizar"}</button>
+        <button type="button" class="danger" id="rebootBtn">Reiniciar</button>
+      </div>
+    </div>
+    <div id="apDrift"></div>
+    <div class="ap-body">
+      <nav class="ap-nav" id="apNav" aria-label="Secciones del AP"></nav>
+      <div class="ap-sec" id="apSec"></div>
+    </div>
+    <div class="savebar" id="saveBar" hidden></div>`;
+  $("#closeBtn").onclick = () => select(null);
+  $("#apNav").onclick = (e) => { const b = e.target.closest("button"); if (b) goSec(ap, b.dataset.s); };
+  $("#locBtn").onclick = async () => {
+    const on = !locating.has(ap.ip);
+    try { await api("/api/ap/action", { ip: ap.ip, action: on ? "locate" : "unlocate" }); on ? locating.add(ap.ip) : locating.delete(ap.ip); $("#locBtn").textContent = on ? "Dejar de localizar" : "Localizar"; toast(on ? "El LED del AP está parpadeando" : "Localización desactivada"); }
+    catch (err) { toast(err.message); }
+  };
+  $("#rebootBtn").onclick = async () => {
+    if (!confirm(`¿Reiniciar el AP ${ap.ip}? Estará sin servicio alrededor de un minuto.`)) return;
+    try { await api("/api/ap/action", { ip: ap.ip, action: "reboot" }); toast("Reiniciando el AP…"); planAps(8000); }
+    catch (err) { toast(err.message); }
+  };
+  drawHead(ap); drawDrift(ap); drawSec(ap);
+}
+function drawHead(ap) {
+  $("#apTitle").innerHTML = `<h2>${esc(title(ap))} ${chip(ap)}</h2>
+    <div class="meta">${esc(ap.model)} · ${esc(ap.ip)} · ${ap.status === "ok" ? "encendido " + uptime(ap.uptime) : esc(ap.error || "Sin conexión")}</div>`;
+}
+function drawDrift(ap) {
+  $("#apDrift").innerHTML = driftBox(ap);
+  if ($("#applySavedBtn")) $("#applySavedBtn").onclick = () => {
+    if (!confirm(`¿Aplicar al AP ${ap.ip} la configuración guardada?\n\nEl AP se reiniciará (alrededor de 1,5 minutos sin WiFi).${dirtyKeys(ap).length ? "\n\nSe descartarán los cambios que tienes sin guardar." : ""}`)) return;
+    applyTo(ap, () => api("/api/inventory/apply-saved", { ip: ap.ip }), true);
+  };
+  if ($("#adoptBtn")) $("#adoptBtn").onclick = async () => {
+    if (!confirm("¿Guardar la configuración que tiene ahora el AP como su configuración guardada?")) return;
+    try { upsert({ ...(await api("/api/inventory/adopt", { ip: ap.ip })), status: "ok" }); toast("Configuración activa guardada"); }
+    catch (err) { toast("No se pudo guardar: " + err.message, 6000); }
+  };
+}
+
+// ---- Configuración de un AP: secciones con un borrador común y un solo guardado ----
+// drafts[mac] tiene solo lo cambiado; lo demás se lee del AP. Así no se pierde al cambiar de sección o de AP.
+const SECS = [["resumen", "Resumen"], ["redes", "Redes WiFi"], ["radio", "Radio"], ["red", "Red"], ["sistema", "Sistema"], ["acceso", "Acceso SSH"]];
+const FLD = {   // ajuste → [sección, nombre]
+  ssid: ["redes", "Nombre de la red"], psk: ["redes", "Contraseña WiFi"], hidden: ["redes", "Red oculta"], isolate: ["redes", "Aislar clientes"],
+  dtim: ["redes", "DTIM"], uapsd: ["redes", "U-APSD"], mcast: ["redes", "Multicast mejorado"], macfilter: ["redes", "Filtro MAC"], macs: ["redes", "Lista de MAC"],
+  nets: ["redes", "Redes adicionales"], channel: ["radio", "Canal"], width: ["radio", "Ancho de canal"], txpower: ["radio", "Potencia"], country: ["radio", "País"],
+  ipmode: ["red", "Dirección IP"], ip: ["red", "IP"], netmask: ["red", "Máscara"], gateway: ["red", "Puerta de enlace"], dns1: ["red", "DNS 1"], dns2: ["red", "DNS 2"],
+  name: ["sistema", "Nombre del AP"], tz: ["sistema", "Zona horaria"], ntp: ["sistema", "Servidor de hora"], led: ["sistema", "LED"],
+  syslog_ip: ["sistema", "Registros"], syslog_port: ["sistema", "Registros"] };
+const IP_KEYS = ["ip", "netmask", "gateway", "dns1", "dns2"];
+const CTRY = { "724": "España", "250": "Francia", "620": "Portugal", "276": "Alemania", "826": "Reino Unido", "840": "Estados Unidos" };
+const TZS = { "UTC": "UTC (sin zona)", "Europe/Madrid": "España peninsular y Baleares", "Atlantic/Canary": "Canarias",
+              "Europe/Lisbon": "Portugal", "Europe/London": "Reino Unido", "Europe/Paris": "Francia" };
+const MAX_NETS = 3;
+const drafts = {};
+let apSec = "resumen", openNet = null, moreOpen = false, apErr = null, saving = null;   // openNet: "main", nº de red o null
+
+const baseOf = (ap) => ({ ...(ap.adv || {}), nets: ap.adv?.nets || [], macs: (ap.adv?.macs || []).join("\n"),
+  name: ap.hostname, ssid: ap.ssid, psk: ap.psk, hidden: !!ap.hidden, channel: ap.channel, country: ap.country });
+const valsOf = (ap) => ({ ...baseOf(ap), ...drafts[ap.mac] });
+function dirtyKeys(ap) {
+  const b = baseOf(ap), v = valsOf(ap);
+  return Object.keys(drafts[ap.mac] || {}).filter((k) => JSON.stringify(v[k] ?? "") !== JSON.stringify(b[k] ?? "")
+    && !(IP_KEYS.includes(k) && v.ipmode !== "static") && !(k === "macs" && v.macfilter === "off") && !(k === "syslog_port" && !v.syslog_ip));
+}
+function setVal(ap, k, val) { (drafts[ap.mac] ||= {})[k] = val; drawBar(ap); }
+window.addEventListener("beforeunload", (e) => { if (aps.some((a) => dirtyKeys(a).length)) e.preventDefault(); });
+
+function goSec(ap, s) { apSec = s; apErr = null; drawSec(ap); window.scrollTo({ top: 0 }); }
+function drawNav(ap) {
+  const dirty = new Set(dirtyKeys(ap).map((k) => FLD[k][0]));
+  $("#apNav").innerHTML = SECS.map(([k, l]) => `<button type="button" data-s="${k}" ${k === apSec ? 'aria-current="page"' : ""}>${l}${dirty.has(k) ? '<i class="dot" title="Cambios sin guardar"></i><span class="vh"> (cambios sin guardar)</span>' : ""}</button>`).join("");
+}
+function drawBar(ap) {
+  const bar = $("#saveBar"); if (!bar || selected !== ap.ip) return;
+  drawNav(ap);
+  const busy = saving && saving.mac === ap.mac, keys = dirtyKeys(ap);
+  $("#apSec").inert = !!busy; $("#rebootBtn").disabled = !!busy;
+  for (const b of document.querySelectorAll(".drift button")) b.disabled = !!busy;
+  bar.hidden = !busy && !keys.length;
+  if (busy) { bar.innerHTML = `<div class="what" role="status">${saving.html}</div>`; return; }
+  const names = [...new Set(keys.map((k) => IP_KEYS.includes(k) ? FLD.ipmode[1] : FLD[k][1]))];   // la IP fija cuenta como un cambio
+  bar.innerHTML = `<div class="what"><b>${names.length === 1 ? "1 cambio sin guardar" : names.length + " cambios sin guardar"}</b><span>${names.join(", ")}</span></div>
+    <button type="button" id="dropBtn">Descartar</button>
+    <button type="button" class="primary" id="saveBtn" title="Alrededor de 1,5 minutos sin WiFi">Guardar y reiniciar</button>`;
+  $("#dropBtn").onclick = () => { delete drafts[ap.mac]; apErr = null; openNet = null; drawSec(ap); };
+  $("#saveBtn").onclick = () => saveDraft(ap);
+}
+
+// --- piezas de formulario
+const opts = (list, cur) => list.map(([v, l]) => `<option value="${esc(v)}" ${String(cur) === String(v) ? "selected" : ""}>${esc(l)}</option>`).join("");
+const fErr = (id) => apErr && apErr.id === id ? `<div class="ferr" id="${id}-e">${esc(apErr.msg)}</div>` : "";
+const wrap = (id, label, ctl, hint = "") => `<div class="field"><label for="${id}">${label}</label>${ctl}${fErr(id)}${hint ? `<div class="hint">${hint}</div>` : ""}</div>`;
+const inpF = (k, label, v, hint, attrs = "") => wrap("f-" + k, label, `<input id="f-${k}" data-f="${k}" value="${esc(v ?? "")}" ${attrs}>`, hint);
+const selF = (k, label, list, v, hint) => wrap("f-" + k, label, `<select id="f-${k}" data-f="${k}">${opts(list, v)}</select>`, hint);
+const chkF = (k, label, on, hint = "") => `<div class="field"><label class="check"><input type="checkbox" id="f-${k}" data-f="${k}" ${on ? "checked" : ""}> ${label}</label>${hint ? `<div class="hint">${hint}</div>` : ""}</div>`;
+const pskCtl = (id, attr, v) => `<div class="row"><input id="${id}" ${attr} type="password" value="${esc(v ?? "")}" maxlength="63" autocomplete="off"><button type="button" class="see" style="flex:0 0 auto">Ver</button></div>`;
+
+function netRow(id, x, body) {   // fila plegable de una red
+  const tags = [x.open ? '<span class="chip warn">Abierta</span>' : '<span class="chip">WPA2</span>', x.guest ? '<span class="chip ok">Invitados</span>' : "",
+    x.isolate && !x.guest ? '<span class="chip">Aislada</span>' : "", x.hidden ? '<span class="chip">Oculta</span>' : "", x.vlan ? `<span class="chip">VLAN ${esc(x.vlan)}</span>` : ""].join(" ");
+  const on = openNet === id;
+  return `<div class="net ${on ? "on" : ""}"><button type="button" class="net-h" data-net="${id}" aria-expanded="${on}">
+      <span class="nn">${esc(x.ssid || "Red nueva")}${id === "main" ? '<span class="sub2">Principal</span>' : ""}</span><span class="tags">${tags}</span><span class="chev" aria-hidden="true"></span></button>
+    ${on ? `<div class="net-b" ${id === "main" ? "" : `data-i="${id}"`}>${body()}</div>` : ""}</div>`;
+}
+function netsHtml(ap, v) {
+  const main = () => `
+    <div class="two">${inpF("ssid", "Nombre (SSID)", v.ssid, "", 'maxlength="32"')}
+      ${wrap("f-psk", "Contraseña", pskCtl("f-psk", 'data-f="psk"', v.psk))}</div>
+    ${chkF("hidden", "Ocultar la red", v.hidden)}
+    ${chkF("isolate", "Aislar clientes", v.isolate, "Los conectados a esta red no se ven entre sí (tampoco para enviar vídeo a una tele), pero siguen llegando al resto de tu red.")}
+    <details class="more" ${moreOpen ? "open" : ""}><summary>Más opciones</summary>
+      ${selF("macfilter", "Filtro MAC", [["off", "Desactivado"], ["deny", "Bloquear las MAC de la lista"], ["allow", "Permitir solo las MAC de la lista"]], v.macfilter)}
+      ${v.macfilter === "off" ? "" : wrap("f-macs", "MAC, una por línea", `<textarea id="f-macs" data-f="macs" rows="3" spellcheck="false">${esc(v.macs)}</textarea>`)}
+      ${chkF("uapsd", "U-APSD", v.uapsd, "Ahorro de energía para móviles y llamadas por WiFi.")}
+      ${chkF("mcast", "Multicast mejorado", v.mcast, "Mejor vídeo por multicast.")}
+      <div class="two">${inpF("dtim", "DTIM", v.dtim, "1 = mínima latencia; 3 ahorra batería.", 'type="number" min="1" max="255"')}</div>
+    </details>`;
+  const extra = (x, i) => () => {
+    const chk = (k, on, label, dis, hint) => `<div class="field"><label class="check"><input type="checkbox" id="n-${k}${i}" data-k="${k}" ${on ? "checked" : ""} ${dis ? "disabled" : ""}> ${label}</label>${hint ? `<div class="hint">${hint}</div>` : ""}</div>`;
+    return `<div class="two">${wrap(`n-ssid${i}`, "Nombre (SSID)", `<input id="n-ssid${i}" data-k="ssid" value="${esc(x.ssid)}" maxlength="32">`)}
+        ${wrap(`n-open${i}`, "Seguridad", `<select id="n-open${i}" data-k="open">${opts([["", "WPA2 con contraseña"], ["1", "Abierta, sin contraseña"]], x.open ? "1" : "")}</select>`, x.open ? "⚠ Cualquiera podrá conectarse, y sin cifrar." : "")}
+        ${x.open ? "" : wrap(`n-psk${i}`, "Contraseña", pskCtl(`n-psk${i}`, 'data-k="psk"', x.psk))}
+        ${wrap(`n-vlan${i}`, "VLAN (opcional)", `<input id="n-vlan${i}" data-k="vlan" type="number" min="2" max="4094" value="${esc(x.vlan)}" placeholder="Ninguna">`, "Solo si tu router la tiene configurada.")}</div>
+      ${chk("guest", x.guest, "Red de invitados", false, "Solo Internet: no ven los equipos de casa ni se ven entre sí.")}
+      ${x.guest ? "" : chk("isolate", x.isolate, "Aislar clientes", false, "No se ven entre sí, pero siguen llegando al resto de tu red. Para evitarlo, usa Red de invitados.")}
+      ${chk("hidden", x.hidden, "Ocultar la red")}
+      <button type="button" class="danger drop">Quitar esta red</button>`;
+  };
+  return `<h3>Redes WiFi</h3><p class="lead">Todas comparten el canal y la velocidad del AP.</p>
+    <div class="nets">${netRow("main", { ...v, open: false, guest: false, vlan: "" }, main)}${v.nets.map((x, i) => netRow(i, x, extra(x, i))).join("")}</div>
+    <button type="button" id="netAdd" ${v.nets.length >= MAX_NETS ? "disabled" : ""}>+ Añadir red</button>
+    ${v.nets.length >= MAX_NETS ? `<span class="meta"> Máximo ${MAX_NETS} además de la principal.</span>` : ""}`;
+}
+
+const slMode = (ap, v) => ap.syslog_self?.ip && v.syslog_ip === ap.syslog_self.ip && String(v.syslog_port) === ap.syslog_self.port ? "self" : "other";
+const VIEWS = {
+  resumen(ap, v) {
+    const b = baseOf(ap), box = (s, t, rows) => `<button type="button" class="sumc" data-go="${s}"><span class="st">${t}<span class="chev r" aria-hidden="true"></span></span>
+      <dl>${rows.map(([k, x]) => `<dt>${k}</dt><dd>${x}</dd>`).join("")}</dl></button>`;
+    return `<h3>Resumen</h3><div class="sum">
+      ${box("redes", "Redes WiFi", [["Principal", esc(b.ssid)], ...b.nets.map((x) => [x.guest ? "Invitados" : "Adicional", esc(x.ssid)])])}
+      ${box("radio", "Radio", [["Canal", b.channel === "0" ? "Automático" : esc(b.channel)], ["Ancho", esc(b.width || "20") + " MHz"], ["Potencia", b.txpower === "auto" ? "Automática" : esc(b.txpower) + " dBm"]])}
+      ${box("red", "Red", [["IP", esc(ap.ip)], ["Asignación", b.ipmode === "static" ? "Fija" : "DHCP"], ["MAC", esc(ap.mac)]])}
+      ${box("sistema", "Sistema", [["Modelo", `${esc(ap.model)} (${esc(ap.board)})`], ["Firmware", esc(ap.firmware)], ["Guardada", ap.inv ? esc(ago(ap.inv.updated)) : "no"]])}</div>`;
+  },
+  redes: netsHtml,
+  radio: (ap, v) => `<h3>Radio</h3><p class="lead">Afecta a todas las redes del AP.</p><div class="two">
+    ${selF("channel", "Canal", [["0", "Automático"], ...Array.from({ length: 13 }, (_, i) => [String(i + 1), "Canal " + (i + 1)])], v.channel, "Recomendados: 1, 6 u 11, que no se solapan.")}
+    ${selF("width", "Ancho de canal", [["20", "20 MHz (recomendado)"], ["40", "40 MHz"]], v.width, "40 MHz da más velocidad solo si el canal está libre.")}
+    ${selF("txpower", "Potencia de emisión", [["auto", "Automática"], ...Array.from({ length: (ap.txpower_max || 23) - 3 }, (_, i) => [String(i + 4), `${i + 4} dBm`])], v.txpower, "Bajarla reduce la cobertura.")}
+    ${selF("country", "País", [...Object.entries(CTRY), ...(CTRY[v.country] ? [] : [[v.country, v.country]])], v.country, "Normativa de radio.")}</div>`,
+  red: (ap, v) => `<h3>Red</h3><p class="lead">Cómo obtiene el AP su dirección.</p>
+    <div class="two">${selF("ipmode", "Dirección IP", [["dhcp", "Automática (DHCP)"], ["static", "Fija"]], v.ipmode)}</div>
+    ${v.ipmode !== "static" ? "" : `<div class="note">⚠ Si algún dato está mal, el AP quedará inaccesible hasta un reset de fábrica. Usa una IP libre, fuera del rango DHCP del router.</div>
+      <div class="two">${inpF("ip", "IP", v.ip, "", 'inputmode="decimal"')}${inpF("netmask", "Máscara", v.netmask, "", 'inputmode="decimal"')}
+      ${inpF("gateway", "Puerta de enlace", v.gateway, "", 'inputmode="decimal"')}<span></span>
+      ${inpF("dns1", "DNS 1", v.dns1, "", 'inputmode="decimal"')}${inpF("dns2", "DNS 2 (opcional)", v.dns2, "", 'inputmode="decimal"')}</div>`}`,
+  sistema: (ap, v) => `<h3>Sistema</h3>
+    <div class="two">${inpF("name", "Nombre del AP", v.name, "Letras, números y guiones. No es el nombre de la WiFi.", 'maxlength="63"')}</div>
+    ${chkF("led", "LED encendido", v.led !== false)}
+    <h4>Hora</h4><div class="two">${selF("tz", "Zona horaria", [...Object.entries(TZS), ...(TZS[v.tz] ? [] : [[v.tz, v.tz]])], v.tz)}
+      ${inpF("ntp", "Servidor de hora (NTP)", v.ntp, "", 'placeholder="es.pool.ntp.org"')}</div>
+    <h4>Registros</h4><div class="two"><div class="field"><label for="f-slmode">Enviar los registros a</label>
+      <select id="f-slmode">${opts([["other", "Otro servidor syslog"], ["self", "uapman"]], slMode(ap, v))}</select>
+      ${slMode(ap, v) === "self" ? '<div class="hint">Se ven en la pestaña Registros. Para tenerlos también en otro servidor, pon su IP en Ajustes → Registros.</div>' : ""}</div></div>
+    ${slMode(ap, v) !== "other" ? "" : `<div class="two">${inpF("syslog_ip", "IP del servidor", v.syslog_ip, "", 'inputmode="decimal" placeholder="Vacío = no se envían"')}
+      ${inpF("syslog_port", "Puerto UDP", v.syslog_port || "514", "", 'type="number" min="1" max="65535"')}</div>`}
+    <h4>Mantenimiento</h4><div class="ap-acts"><a href="/api/ap/backup?ip=${encodeURIComponent(ap.ip)}" download class="btn">Descargar copia de la configuración</a>
+      ${ap.inv ? '<button type="button" class="danger" id="forgetBtn" title="Borra del gestor sus credenciales y su configuración guardada (no toca el AP)">Olvidar este AP</button>' : ""}</div>
+    ${ap.inv?.other.length && !ap.inv.drift.length ? `<details class="more"><summary>${ap.inv.other.length} ajuste(s) técnico(s) distinto(s) de la copia guardada</summary>${keyList(ap.inv.other)}</details>` : ""}`,
+  acceso: (ap) => `<h3>Acceso SSH</h3><p class="lead">Usuario y contraseña con los que el gestor entra al AP. Se guarda aparte del resto.</p>
+    <form id="accForm"><div class="two">
+      <div class="field"><label for="a-user">Usuario</label><input id="a-user" name="user" value="${esc(ap.user || "ubnt")}" pattern="[a-z_][a-z0-9_\\-]{0,31}" required autocomplete="off"></div><span></span>
+      <div class="field"><label for="a-pw">Contraseña nueva</label><input id="a-pw" name="password" type="password" required autocomplete="new-password"></div>
+      <div class="field"><label for="a-pw2">Repítela</label><input id="a-pw2" name="password2" type="password" required autocomplete="new-password"></div></div>
+      <button type="submit">Cambiar acceso y reiniciar</button></form>`,
+};
+
+function drawSec(ap, focusId) {
+  const box = $("#apSec"); if (!box || selected !== ap.ip) return;
+  box.innerHTML = VIEWS[apSec](ap, valsOf(ap));
+  drawBar(ap);
+  if (focusId) { const f = document.getElementById(focusId); if (f) { f.focus(); if (apErr) { f.setAttribute("aria-invalid", "true"); f.setAttribute("aria-describedby", apErr.id + "-e"); } } }
+  const nets = () => valsOf(ap).nets.map((x) => ({ ...x }));
+  box.oninput = (e) => {
+    const t = e.target, val = t.type === "checkbox" ? t.checked : t.value;
+    if (t.id === "f-slmode") {
+      setVal(ap, "syslog_ip", val === "self" ? ap.syslog_self.ip : ""); setVal(ap, "syslog_port", val === "self" ? ap.syslog_self.port : "514");
+      return drawSec(ap, t.id);
+    }
+    if (t.dataset.f) {
+      const k = t.dataset.f; setVal(ap, k, val);
+      if (k === "ipmode" && val === "static") {   // propuesta inicial: la IP que tiene ahora
+        const v = valsOf(ap), gw = ap.ip.replace(/\.\d+$/, ".1");
+        for (const [q, d] of [["ip", ap.ip], ["netmask", "255.255.255.0"], ["gateway", gw], ["dns1", gw]]) if (!v[q]) setVal(ap, q, d);
+      }
+      if (["ipmode", "macfilter", "hidden", "isolate"].includes(k)) drawSec(ap, t.id);
+      if (k === "ssid") t.closest(".net").querySelector(".nn").firstChild.textContent = val || "Red nueva";
+    } else if (t.dataset.k) {
+      const i = +t.closest("[data-i]").dataset.i, k = t.dataset.k, list = nets();
+      list[i][k] = k === "open" ? !!val : val;
+      if (k === "guest" && val) list[i].isolate = true;
+      setVal(ap, "nets", list);
+      if (k === "ssid") t.closest(".net").querySelector(".nn").textContent = val || "Red nueva"; else if (k !== "psk" && k !== "vlan") drawSec(ap, t.id);
+    }
+  };
+  box.ontoggle = null;
+  const more = box.querySelector(".net .more"); if (more) more.ontoggle = () => { moreOpen = more.open; };
+  box.onclick = (e) => {
+    const t = e.target, go = t.closest("[data-go]"), h = t.closest(".net-h");
+    if (go) return goSec(ap, go.dataset.go);
+    if (h) { const id = h.dataset.net === "main" ? "main" : +h.dataset.net; openNet = openNet === id ? null : id; drawSec(ap); box.querySelector(`[data-net="${id}"]`).focus(); }
+    if (t.matches(".see")) { const i = t.previousElementSibling, pw = i.type === "password"; i.type = pw ? "text" : "password"; t.textContent = pw ? "Ocultar" : "Ver"; }
+    if (t.matches(".drop")) { const l = nets(); l.splice(+t.closest("[data-i]").dataset.i, 1); openNet = null; setVal(ap, "nets", l); drawSec(ap); $("#netAdd").focus(); }
+    if (t.id === "netAdd") { const l = nets(); l.push({ ssid: "", psk: "", open: false, guest: true, isolate: true, hidden: false, vlan: "" }); openNet = l.length - 1; setVal(ap, "nets", l); drawSec(ap, `n-ssid${openNet}`); }
+    if (t.id === "forgetBtn") forget(ap);
+  };
+  if ($("#accForm")) $("#accForm").onsubmit = (e) => {
+    e.preventDefault();
+    const f = new FormData(e.target), user = f.get("user"), password = f.get("password");
+    if (password !== f.get("password2")) return toast("Las dos contraseñas no coinciden");
+    if (!confirm(`Vas a cambiar el acceso SSH del AP ${ap.ip} a usuario «${user}».\n\nApunta la contraseña: si la pierdes, solo se recupera con un reset de fábrica (botón 10 s).\n\n¿Continuar? El AP se reiniciará.`)) return;
+    applyTo(ap, () => api("/api/ap/apply", { ip: ap.ip, changes: { user, password } }), false);
+  };
+}
+
+// Comprueba el borrador antes de enviarlo: [sección, id del campo, mensaje, red a desplegar]
+function checkDraft(v, dirty) {
+  const bytes = (s) => new TextEncoder().encode(s).length, ip = (s) => /^\d{1,3}(\.\d{1,3}){3}$/.test((s || "").trim()) && s.trim().split(".").every((x) => +x < 256);
+  const int = (s, a, b) => /^\d+$/.test(String(s)) && +s >= a && +s <= b, has = (...k) => k.some((x) => dirty.includes(x));
+  const pskBad = (s) => !/^[\x20-\x7e]{8,63}$/.test(s || "");
+  if (has("ssid") && (!v.ssid || bytes(v.ssid) > 32)) return ["redes", "f-ssid", "Entre 1 y 32 caracteres.", "main"];
+  if (has("psk") && pskBad(v.psk)) return ["redes", "f-psk", "Entre 8 y 63 caracteres, sin acentos ni ñ.", "main"];
+  if (has("macfilter", "macs") && v.macfilter === "allow" && !v.macs.trim()) return ["redes", "f-macs", "Pon al menos una MAC, o nadie podrá conectarse.", "main"];
+  if (has("dtim") && !int(v.dtim, 1, 255)) return ["redes", "f-dtim", "Entre 1 y 255.", "main"];
+  if (has("nets", "ssid")) for (const [i, x] of v.nets.entries()) {
+    if (!x.ssid || bytes(x.ssid) > 32) return ["redes", `n-ssid${i}`, "Entre 1 y 32 caracteres.", i];
+    if (x.ssid === v.ssid || v.nets.findIndex((y) => y.ssid === x.ssid) !== i) return ["redes", `n-ssid${i}`, "Ya hay otra red con este nombre.", i];
+    if (!x.open && pskBad(x.psk)) return ["redes", `n-psk${i}`, "Entre 8 y 63 caracteres, sin acentos ni ñ.", i];
+    if (x.vlan && !int(x.vlan, 2, 4094)) return ["redes", `n-vlan${i}`, "Entre 2 y 4094.", i];
+  }
+  if (has("ipmode", ...IP_KEYS) && v.ipmode === "static") for (const k of IP_KEYS) if (!(k === "dns2" && !v[k]) && !ip(v[k])) return ["red", "f-" + k, "Dirección no válida.", null];
+  if (has("name") && !/^[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?$/.test(v.name.trim())) return ["sistema", "f-name", "Solo letras, números y guiones, sin espacios.", null];
+  if (has("syslog_ip") && v.syslog_ip.trim() && !ip(v.syslog_ip)) return ["sistema", "f-syslog_ip", "Dirección no válida.", null];
+  if (has("syslog_port") && !int(v.syslog_port, 1, 65535)) return ["sistema", "f-syslog_port", "Entre 1 y 65535.", null];
+  return null;
+}
+function saveDraft(ap) {
+  const dirty = dirtyKeys(ap), v = valsOf(ap), b = baseOf(ap), bad = checkDraft(v, dirty);
+  if (!dirty.length) return;
+  if (bad) {
+    const [sec, id, msg, net] = bad;
+    apSec = sec; apErr = { id, msg }; if (sec === "redes") { openNet = net; if (id === "f-macs" || id === "f-dtim") moreOpen = true; }
+    return drawSec(ap, id);
+  }
+  apErr = null;
+  const ch = Object.fromEntries(dirty.map((k) => [k, typeof v[k] === "string" && k !== "ssid" && k !== "psk" ? v[k].trim() : v[k]]));
+  // Los ajustes que el servidor valida juntos se envían juntos.
+  const warn = [], any = (...k) => k.some((x) => dirty.includes(x));
+  if (any("macfilter", "macs")) { ch.macfilter = v.macfilter; ch.macs = v.macs.split(/[\s,;]+/).filter(Boolean); }
+  if (any("ipmode", ...IP_KEYS)) { ch.ipmode = v.ipmode; if (v.ipmode === "static") for (const k of IP_KEYS) ch[k] = (v[k] || "").trim(); }
+  if (any("syslog_ip", "syslog_port")) { ch.syslog_ip = (v.syslog_ip || "").trim(); ch.syslog_port = v.syslog_port || "514"; }
+  if (ch.ipmode === "static") warn.push(`El AP pasará a la IP fija ${ch.ip}. Si algún dato está mal, quedará inaccesible hasta un reset de fábrica.`);
+  if (ch.ipmode === "dhcp") warn.push("El AP pedirá IP al router y puede cambiar de dirección: si no aparece, pulsa «Buscar APs».");
+  if (ch.macfilter === "allow") warn.push("Solo podrán conectarse los dispositivos de la lista de MAC.");
+  const gone = ch.nets ? b.nets.filter((x) => !v.nets.some((y) => y.ssid === x.ssid)).map((x) => `«${x.ssid}»`) : [];
+  if (gone.length) warn.push(`Dejará de existir: ${gone.join(", ")}. Sus clientes se desconectarán.`);
+  if (warn.length && !confirm(warn.join("\n\n") + "\n\n¿Continuar?")) return;
+  applyTo(ap, () => api("/api/ap/apply", { ip: ap.ip, changes: ch }), true);
+}
+// Envía un cambio y espera a que el AP vuelva; el progreso sale en la barra inferior.
+async function applyTo(ap, send, clears) {
+  if (saving) return toast("Espera a que termine el cambio en curso");
+  const bar = { dataset: { label: "" }, disabled: false,
+    set innerHTML(h) { saving = { mac: ap.mac, html: h }; drawBar(ap); },
+    set textContent(_) { saving = null; drawBar(ap); },
+    done() { saving = null; if (clears) { delete drafts[ap.mac]; openNet = null; } } };
+  bar.innerHTML = '<span class="spin"></span>Guardando en el AP…';
+  try {
+    const r = await send();
+    if (!r.changed.length) { bar.done(); upsert({ ...r.info, status: "ok", mac: ap.mac }); return toast("No había cambios"); }
+    await waitForAp({ ...ap, ip: r.new_ip || ap.ip, oldIp: ap.ip }, r.expect, bar, r.changed.length);
+  } catch (err) { bar.textContent = ""; toast("No se pudo aplicar: " + err.message, 6000); }
+}
+
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+// Tras guardar: preguntar al AP cada 3 s hasta que vuelva con los valores nuevos.
+async function waitForAp(ap, expect, btn, nChanges) {
+  const limit = 180, start = Date.now();
+  let attempt = 0, last = "";
+  await sleep(3000);
+  while (true) {
+    attempt++;
+    const secs = Math.round((Date.now() - start) / 1000) + 3;
+    btn.innerHTML = `<span class="spin"></span>Reiniciando el AP… intento ${attempt} (${secs} s)`;
+    try {
+      const v = await api("/api/ap/verify", { ip: ap.ip, expect });
+      if (v.state === "ok") {
+        aps = aps.filter((a) => a.mac !== ap.mac || a.ip === ap.ip);  // si cambió de IP, quitar la tarjeta vieja
+        btn.done?.();
+        const cur = selected; upsert({ ...v.info, status: "ok", mac: ap.mac });
+        if (cur !== ap.ip && cur !== ap.oldIp && ap.oldIp) select(cur);   // se había ido a otra parte: no sacarlo de allí
+        return toast(`Guardado, reiniciado y comprobado: ${nChanges} cambio(s), en ${secs} s.`);
+      }
+      last = v.state === "mismatch" ? "responde pero aún no tiene los valores nuevos" : "aún no responde";
+    } catch (err) { last = err.message; }
+    if (secs >= limit) {
+      if (!confirm(`El AP ${ap.ip} ${last} tras ${secs} s.\n\nLos cambios están guardados en su flash.\n¿Seguir esperando otros ${limit / 60} minutos?\n\n(Si ha cambiado de IP, cancela y pulsa «Buscar APs».)`)) {
+        btn.disabled = false; btn.textContent = btn.dataset.label || "Guardar y reiniciar";
+        return toast("Dejo de esperar. Pulsa «Buscar APs» para volver a localizarlo.", 6000);
+      }
+      return waitForAp(ap, expect, btn, nChanges);
+    }
+    await sleep(3000);
+  }
+}
+
+const keyList = (l) => `<code class="keys">${l.map((k) => `<span>${esc(k)}</span>`).join("")}</code>`;
+function driftBox(ap) {
+  if (!ap.inv) return "";
+  const { drift, other, updated } = ap.inv;
+  if (!drift.length) return "";
+  return `<div class="drift warn">
+    <b>La configuración activa no es la guardada</b> <span class="hint">(guardada ${esc(ago(updated))})</span>
+    <table><tr><th></th><th>Guardada</th><th>Activa en el AP</th></tr>
+      ${drift.map((d) => `<tr><td>${esc(d.label)}</td><td data-c="Guardada">${esc(d.saved)}</td><td data-c="Activa en el AP">${esc(d.active)}</td></tr>`).join("")}</table>
+    ${other.length ? `<details><summary>${other.length} ajuste(s) técnico(s) distinto(s)</summary>${keyList(other)}</details>` : ""}
+    <div class="actions"><button type="button" class="primary" id="applySavedBtn">Aplicar la guardada al AP</button>
+      <button type="button" id="adoptBtn">Adoptar la activa como guardada</button></div>
+  </div>`;
+}
+async function forget(ap) {
+  if (!confirm(`¿Olvidar ${title(ap)} (${ap.mac})?\n\nSe borrarán del gestor sus credenciales SSH y su configuración guardada. El AP no se toca.`)) return;
+  try {
+    await api("/api/inventory/forget", { ip: "0.0.0.0", mac: ap.mac });
+    delete drafts[ap.mac]; aps = aps.filter((a) => a.mac !== ap.mac); selected = null; render(); toast("AP olvidado");
+  } catch (err) { toast(err.message); }
+}
+
+function upsert(ap) {
+  const i = aps.findIndex((a) => a.ip === ap.ip);
+  if (i >= 0) aps[i] = { ...aps[i], ...ap }; else aps.push(ap);
+  selected = ap.ip; render(); pollAlerts();   // puede haber cambiado el destino de los registros
+}
+function select(ip) { if (ip !== selected) { apSec = "resumen"; openNet = null; moreOpen = false; apErr = null; window.scrollTo({ top: 0 }); } selected = ip; render(); }
+
+$("#scanBtn").onclick = async () => {
+  const b = $("#scanBtn"); b.disabled = true; b.innerHTML = '<span class="spin"></span>Buscando…';
+  try {
+    const r = await api("/api/discover");
+    aps = r.aps; if (!aps.find((a) => a.ip === selected)) selected = null;
+    $("#scanned").textContent = r.scanned.length ? "Redes revisadas: " + r.scanned.join(", ") : "No hay ninguna red activa que revisar";
+    render(); toast(aps.length ? `${aps.length} AP(s) encontrado(s)` : "No se ha encontrado ningún AP UniFi");
+  } catch (err) { toast("Error al buscar: " + err.message); }
+  b.disabled = false; b.textContent = "Buscar APs";
+};
+$("#addForm").onsubmit = async (e) => {
+  e.preventDefault();
+  const ip = $("#addIp").value.trim(); if (!ip) return;
+  try { upsert({ ...(await api("/api/ap?ip=" + encodeURIComponent(ip))), status: "ok" }); $("#addIp").value = ""; }
+  catch (err) { upsert({ ip, status: err.message === "auth" ? "auth" : "error", error: err.message }); }
+};
+
+// ================= Estadísticas =================
+const SVGNS = "http://www.w3.org/2000/svg";
+let statRange = 86400, statAp = "", statTimer = null, statData = null, apOrder = [];
+const fmtN = (v, d = 1) => v == null ? "—" : v.toLocaleString("es-ES", { maximumFractionDigits: d, minimumFractionDigits: 0 });
+const fmtMbps = (v) => v == null ? "—" : (v < 0.1 ? fmtN(v * 1000, 0) + " kbps" : fmtN(v, v < 10 ? 2 : 1) + " Mbps");
+const fmtBytes = (b) => { if (b == null) return "—"; const u = ["B", "KB", "MB", "GB", "TB"]; let i = 0; while (b >= 1000 && i < 4) { b /= 1000; i++; } return fmtN(b, b < 10 ? 1 : 0) + " " + u[i]; };
+const color = (mac) => `var(--s${(apOrder.indexOf(mac) % 8) + 1})`;
+function el(tag, attrs = {}, text) {
+  const e = document.createElementNS(SVGNS, tag);
+  for (const [k, v] of Object.entries(attrs)) e.setAttribute(k, v);
+  if (text != null) e.textContent = text;
+  return e;
+}
+// Marcas del eje "limpias": paso 1/2/5×10^n y máximo múltiplo del paso.
+function niceTicks(max, integer) {
+  if (!(max > 0)) max = integer ? 4 : 1;
+  let step = max / 4;
+  const p = Math.pow(10, Math.floor(Math.log10(step))), f = step / p;
+  step = (f <= 1 ? 1 : f <= 2 ? 2 : f <= 5 ? 5 : 10) * p;
+  if (integer) step = Math.max(1, Math.round(step));
+  const top = Math.ceil(max / step) * step, ticks = [];
+  for (let v = 0; v <= top + step / 2; v += step) ticks.push(+v.toFixed(6));
+  return ticks;
+}
+// Marcas del eje de tiempo en horas redondas (00:00, 06:00…) o en días, las que quepan en «maxN»
+function timeTicks(t0, t1, maxN) {
+  const M = 60, Hh = 3600, Dd = 86400;
+  const steps = [5 * M, 10 * M, 15 * M, 20 * M, 30 * M, Hh, 2 * Hh, 3 * Hh, 4 * Hh, 6 * Hh, 8 * Hh, 12 * Hh, Dd, 2 * Dd, 3 * Dd, 7 * Dd];
+  const step = steps.find((s) => (t1 - t0) / s <= maxN) || 14 * Dd;
+  const mid = new Date(t0 * 1000); mid.setHours(0, 0, 0, 0);
+  const base = mid.getTime() / 1000;   // medianoche local: las marcas caen en horas «redondas» de aquí
+  const out = [];
+  for (let t = base + Math.ceil((t0 - base) / step) * step; t <= t1; t += step) out.push(t);
+  return { ticks: out, step };
+}
+function fmtTick(t, step) {
+  const d = new Date(t * 1000);
+  if (step >= 86400) return d.toLocaleDateString("es-ES", { day: "numeric", month: "short" });
+  if (d.getHours() === 0 && d.getMinutes() === 0)   // a medianoche, el día (para saber de qué día es cada hora)
+    return d.toLocaleDateString("es-ES", { weekday: "short", day: "numeric" });
+  return d.toLocaleTimeString("es-ES", { hour: "2-digit", minute: "2-digit" });
+}
+function drawTimeAxis(svg, x, t0, t1, iw, y) {
+  const { ticks, step } = timeTicks(t0, t1, Math.max(3, Math.floor(iw / 48)));   // etiquetas de ~40 px con aire entre ellas
+  for (const t of ticks)
+    svg.append(el("text", { x: x(t), y, "text-anchor": "middle", "font-size": 11, fill: "var(--ink-2)" }, fmtTick(t, step)));
+}
+// Texto con un borde del color del fondo: se lee aunque pase una línea de datos por debajo
+const halo = { stroke: "var(--surface-1)", "stroke-width": 4, "stroke-linejoin": "round", "paint-order": "stroke" };
+const fmtFull = (ts) => new Date(ts * 1000).toLocaleString("es-ES", { weekday: "short", day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" });
+
+// Gráfica de líneas: una serie por AP, un solo eje, cursor con tooltip, etiquetas al final, vista de tabla.
+function lineChart(fig, opts) {
+  const { title, sub, series, fmt, axisFmt, tipExtra, integer, t0: T0, t1: T1, ticks: fixedTicks, ref, marks, gap, big } = opts;
+  zoomable(fig, big ? null : (f) => lineChart(f, { ...opts, big: true }));
+  fig.replaceChildren();
+  const h3 = document.createElement("h3"); h3.textContent = title; fig.append(h3);
+  const s2 = document.createElement("div"); s2.className = "csub"; s2.textContent = sub; fig.append(s2);
+  const all = series.flatMap((s) => s.pts.filter((p) => p[1] != null));
+  if (!all.length) {
+    const e = document.createElement("div"); e.className = "empty-c";
+    e.textContent = "Aún no hay datos para este periodo. El gestor recoge una muestra por minuto.";
+    fig.append(e); return;
+  }
+  if (series.length > 1) {
+    const lg = document.createElement("div"); lg.className = "legend";
+    for (const s of series) { const it = document.createElement("span"); const k = document.createElement("i"); k.style.background = s.color; it.append(k, document.createTextNode(s.name)); lg.append(it); }
+    fig.append(lg);
+  }
+  const W = Math.max(260, fig.clientWidth - 32), H = big ? Math.max(300, Math.min(560, window.innerHeight - 330)) : 220, m = { l: 62, r: 104, t: 10, b: 26 };
+  const ih = H - m.t - m.b;
+  const t0 = T0 ?? statData.hist.now - statData.hist.range, t1 = T1 ?? statData.hist.now;
+  const ticks = fixedTicks || niceTicks(Math.max(...all.map((p) => p[1])) * 1.05, integer);
+  const ymin = ticks[0], ymax = ticks[ticks.length - 1];
+  const y = (v) => m.t + ih - (Math.min(ymax, Math.max(ymin, v)) - ymin) / (ymax - ymin) * ih;
+  // Márgenes a la medida: a la izquierda, lo que ocupan los números del eje; a la derecha, las etiquetas del
+  // final de cada línea solo si no chocan y dejan sitio de sobra a la gráfica (si no, quedan la leyenda y el tooltip).
+  const lastPts = series.map((s) => [s, [...s.pts].reverse().find((p) => p[1] != null)]).filter(([, p]) => p);
+  const ys = lastPts.map(([, p]) => y(p[1])).sort((a, b) => a - b);
+  const clash = ys.some((v, i) => i && v - ys[i - 1] < 26);
+  let showEnds = !clash;
+  if (opts.margins) Object.assign(m, opts.margins);   // p. ej. la ventana del cliente: alineada con la banda de AP
+  else {
+    m.l = Math.max(30, ...ticks.map((v) => (axisFmt || fmt)(v).length * 6.4 + 14));
+    const labelW = Math.max(0, ...lastPts.map(([s, p]) => Math.max(fmt(p[1]).length * 7.3, Math.min(14, s.name.length) * 6.3))) + 16;
+    showEnds = !clash && W - m.l - labelW >= 300;
+    m.r = showEnds ? labelW : 12;
+  }
+  const iw = W - m.l - m.r;
+  const x = (t) => m.l + (t - t0) / (t1 - t0) * iw;
+  const svg = el("svg", { viewBox: `0 0 ${W} ${H}`, height: H, tabindex: 0, role: "img", "aria-label": `${title}. Usa las flechas para recorrer los valores.` });
+  for (const v of ticks) {
+    const yy = y(v);
+    svg.append(el("line", { x1: m.l, x2: m.l + iw, y1: yy, y2: yy, stroke: v !== ticks[0] ? "var(--grid)" : "var(--axis)", "stroke-width": 1 }));
+    svg.append(el("text", { x: m.l - 8, y: yy + 4, "text-anchor": "end", "font-size": 11, fill: "var(--ink-2)", style: "font-variant-numeric: tabular-nums" },
+      (axisFmt || fmt)(v)));
+  }
+  // Marcas (cambios de AP): si hay tantas que quedarían a menos de ~14 px, taparían la línea; no se dibujan
+  const inMarks = (marks || []).filter((mk) => mk.t >= t0 && mk.t <= t1);
+  const drawMarks = inMarks.length && inMarks.length <= iw / 14;
+  if (inMarks.length && opts.marksNote) s2.textContent += drawMarks ? opts.marksNote[0] : opts.marksNote[1];
+  for (const mk of drawMarks ? inMarks : []) {
+    svg.append(el("line", { x1: x(mk.t), x2: x(mk.t), y1: m.t, y2: m.t + ih, stroke: "var(--ink-2)", "stroke-width": 1, "stroke-dasharray": "2 3" }));
+    svg.append(el("text", { x: x(mk.t), y: m.t + 9, "text-anchor": "middle", "font-size": 10, fill: "var(--ink-2)" }, mk.label));
+  }
+  let refLabel = null;
+  if (ref) {
+    svg.append(el("line", { x1: m.l, x2: m.l + iw, y1: y(ref.v), y2: y(ref.v), stroke: "var(--ink-2)", "stroke-width": 1, "stroke-dasharray": "4 4" }));
+    refLabel = el("text", { x: m.l + 6, y: y(ref.v) - 5, "font-size": 11, fill: "var(--ink-2)", ...halo }, ref.label);  // se añade encima de las líneas
+  }
+  drawTimeAxis(svg, x, t0, t1, iw, H - 6);
+  const steps = series.flatMap((s) => s.pts.filter((p) => p[1] != null).map((p, i, arr) => i ? p[0] - arr[i - 1][0] : null).filter((v) => v > 0)).sort((a, b) => a - b);
+  const step = steps.length ? steps[Math.floor(steps.length / 2)] : Infinity;
+  const gapLimit = gap ? Math.max(gap, 1.5 * step) : 3.5 * step;  // con periodos largos, cada punto agrupa varios minutos
+  const ends = [];
+  for (const s of series) {
+    // Sin datos durante más de 3 intervalos (AP apagado, cliente desconectado, gestor parado): la línea se corta
+    let d = "", pen = false, lastT = null;
+    for (const p of s.pts) {
+      if (p[1] == null) { pen = false; continue; }
+      if (lastT != null && p[0] - lastT > gapLimit) pen = false;
+      d += `${pen ? "L" : "M"}${x(p[0]).toFixed(1)},${y(p[1]).toFixed(1)}`; pen = true; lastT = p[0];
+    }
+    svg.append(el("path", { d, fill: "none", stroke: s.color, "stroke-width": 2, "stroke-linejoin": "round", "stroke-linecap": "round" }));
+    const last = [...s.pts].reverse().find((p) => p[1] != null);
+    if (last) {
+      svg.append(el("circle", { cx: x(last[0]), cy: y(last[1]), r: 4, fill: s.color, stroke: "var(--surface-1)", "stroke-width": 2 }));
+      ends.push({ s, yy: y(last[1]), v: last[1], xx: x(last[0]) });
+    }
+  }
+  // Etiquetas al final: solo si no chocan; si chocan, quedan la leyenda y el tooltip.
+  if (showEnds) for (const e of ends) {
+    svg.append(el("text", { x: e.xx + 10, y: e.yy - 2, "font-size": 12, fill: "var(--ink-1)", "font-weight": 600 }, fmt(e.v)));
+    svg.append(el("text", { x: e.xx + 10, y: e.yy + 12, "font-size": 11, fill: "var(--ink-2)" }, e.s.name.length > 14 ? e.s.name.slice(0, 13) + "…" : e.s.name));
+  }
+  // Cursor + tooltip
+  const times = [...new Set(series.flatMap((s) => s.pts.map((p) => p[0])))].sort((a, b) => a - b);
+  const cross = el("line", { y1: m.t, y2: m.t + ih, stroke: "var(--ink-2)", "stroke-width": 1, visibility: "hidden" });
+  const dots = series.map((s) => el("circle", { r: 4, fill: s.color, stroke: "var(--surface-1)", "stroke-width": 2, visibility: "hidden" }));
+  svg.append(cross, ...dots);
+  const hit = el("rect", { x: m.l, y: m.t, width: iw, height: ih, fill: "transparent" }); svg.append(hit);
+  let cur = -1;
+  const show = (i, cx, cy) => {
+    if (i < 0 || i >= times.length) return;
+    cur = i; const t = times[i], xx = x(t);
+    cross.setAttribute("x1", xx); cross.setAttribute("x2", xx); cross.setAttribute("visibility", "visible");
+    const tip = tipEl(); tip.replaceChildren();
+    const hd = document.createElement("div"); hd.className = "t"; hd.textContent = fmtFull(t); tip.append(hd);
+    series.forEach((s, k) => {
+      const p = s.pts.find((q) => q[0] === t);
+      if (p && p[1] != null) { dots[k].setAttribute("cx", xx); dots[k].setAttribute("cy", y(p[1])); dots[k].setAttribute("visibility", "visible"); }
+      else dots[k].setAttribute("visibility", "hidden");
+      const r = document.createElement("div"); r.className = "r";
+      const ki = document.createElement("i"); ki.style.background = s.color;
+      const b = document.createElement("b"); b.textContent = p && p[1] != null ? fmt(p[1]) : "sin datos";
+      const n = document.createElement("span"); n.textContent = s.name + (p && tipExtra ? tipExtra(p) : "");
+      r.append(ki, b, n); tip.append(r);
+    });
+    tip.hidden = false;
+    const bx = svg.getBoundingClientRect();
+    const px = cx ?? (bx.left + xx / W * bx.width), py = cy ?? (bx.top + m.t);
+    const tw = tip.offsetWidth;
+    tip.style.left = Math.min(window.innerWidth - tw - 8, px + 14) + "px"; tip.style.top = (py + 14) + "px";
+  };
+  const hide = () => { cross.setAttribute("visibility", "hidden"); dots.forEach((d) => d.setAttribute("visibility", "hidden")); tipEl().hidden = true; };
+  svg.addEventListener("pointermove", (e) => {
+    const bx = svg.getBoundingClientRect(), t = t0 + ((e.clientX - bx.left) / bx.width * W - m.l) / iw * (t1 - t0);
+    let best = 0; times.forEach((tt, i) => { if (Math.abs(tt - t) < Math.abs(times[best] - t)) best = i; });
+    show(best, e.clientX, e.clientY);
+  });
+  svg.addEventListener("pointerleave", hide); svg.addEventListener("blur", hide);
+  svg.addEventListener("keydown", (e) => {
+    if (e.key === "ArrowRight" || e.key === "ArrowLeft") { e.preventDefault(); show(Math.max(0, Math.min(times.length - 1, (cur < 0 ? times.length : cur) + (e.key === "ArrowRight" ? 1 : -1)))); }
+    if (e.key === "Escape") hide();
+    if (e.key === "Enter" && !big) { e.preventDefault(); hide(); openZoom(fig); }
+  });
+  if (refLabel) svg.insertBefore(refLabel, cross);
+  fig.append(svg);
+  // Vista de tabla (los mismos valores sin pasar el ratón)
+  const det = document.createElement("details"); const sm = document.createElement("summary"); sm.textContent = "Ver como tabla"; det.append(sm);
+  if (fig.id) keepOpen(det, "tabla:" + fig.id);
+  det.addEventListener("toggle", () => {
+    if (!det.open || det.querySelector("table")) return;
+    const tb = document.createElement("table"); tb.className = "data";
+    const hr = tb.insertRow(); [ "Hora", ...series.map((s) => s.name) ].forEach((h, i) => { const th = document.createElement("th"); th.textContent = h; if (i) th.className = "num"; hr.append(th); });
+    for (const t of [...times].reverse()) {
+      const r = tb.insertRow(); r.insertCell().textContent = fmtFull(t);
+      for (const s of series) { const p = s.pts.find((q) => q[0] === t); const c = r.insertCell(); c.className = "num"; c.textContent = p && p[1] != null ? fmt(p[1]) : "—"; }
+    }
+    const w = document.createElement("div"); w.className = "tablewrap"; w.style.maxHeight = "260px"; w.append(tb); det.append(w);
+  });
+  fig.append(det);
+}
+
+function statusIcon(kind) {
+  const c = { good: "var(--good)", warning: "var(--warning)", serious: "var(--serious)", critical: "var(--critical)", off: "var(--ink-2)" }[kind];
+  const paths = { good: "M3.5 7.2l2.3 2.3 4.7-4.9", warning: "M7 3.6v4.2M7 10.2v.1", serious: "M7 3.6v4.2M7 10.2v.1", critical: "M4.6 4.6l4.8 4.8M9.4 4.6l-4.8 4.8", off: "M4 7h6" };
+  return `<svg width="14" height="14" viewBox="0 0 14 14" aria-hidden="true"><circle cx="7" cy="7" r="6.2" fill="${c}"/><path d="${paths[kind]}" stroke="${kind === "warning" ? "#0b0b0b" : "#fff"}" stroke-width="1.8" fill="none" stroke-linecap="round"/></svg>`;
+}
+function signalStatus(dbm) {
+  if (dbm == null) return `<span class="st muted">—</span>`;
+  const weak = statData?.cur.settings?.weak_signal_dbm ?? -70;
+  const [k, t] = dbm >= weak + 10 ? ["good", "buena"] : dbm >= weak ? ["warning", "aceptable"] : ["serious", "débil"];
+  return `<span class="st">${statusIcon(k)}${dbm} dBm · ${t}</span>`;
+}
+function dur(s) { if (s == null) return "—"; const d = Math.floor(s / 86400), h = Math.floor(s % 86400 / 3600), m = Math.floor(s % 3600 / 60); return d ? `${d} d ${h} h` : h ? `${h} h ${m} min` : `${m} min`; }
+
+async function loadStats() {
+  ["#tiles", ".tablewrap", ".chart"].forEach((q) => document.querySelectorAll(q).forEach((e) => e.classList.add("loading")));
+  try {
+    const [cur, hist] = await Promise.all([api("/api/panel/resumen"), api("/api/panel/series?range=" + statRange)]);
+    statData = { cur, hist };
+    apOrder = cur.aps.map((a) => a.mac);
+    const sel = $("#apFilter"), keep = sel.value;
+    sel.replaceChildren(new Option("Todos los AP", ""), ...cur.aps.map((a) => new Option(a.name && a.name !== "UBNT" ? a.name : (a.model || a.mac), a.mac)));
+    sel.value = cur.aps.some((a) => a.mac === keep) ? keep : "";
+    statAp = sel.value;
+    renderStats();
+    renderAlerts(cur.alerts || []);
+    if (!neighData) loadNeighbors(); else renderNeighbors();
+    if ($("#eventsBox").open) loadEvents();
+  } catch (err) { toast("No se pudieron cargar las estadísticas: " + err.message); }
+  ["#tiles", ".tablewrap", ".chart"].forEach((q) => document.querySelectorAll(q).forEach((e) => e.classList.remove("loading")));
+}
+
+function renderStats() {
+  if (!statData) return;
+  const { cur, hist } = statData;
+  const aps = cur.aps.filter((a) => !statAp || a.mac === statAp);
+  const nameOf = (a) => a.name && a.name !== "UBNT" ? a.name : (a.model || a.mac);
+  const on = aps.filter((a) => a.online);
+  const sum = (k) => on.reduce((t, a) => t + (a[k] || 0), 0);
+  const sats = on.map((a) => a.sat).filter((v) => v != null);
+  const tiles = [
+    ["APs en línea", `${on.length} de ${aps.length}`, on.length < aps.length ? `${aps.length - on.length} sin conexión` : "todos responden"],
+    ["Clientes conectados", fmtN(sum("num_sta"), 0), on.length ? `en ${on.length} AP` : ""],
+    ["Tráfico WiFi ahora", fmtMbps(sum("down_mbps") + sum("up_mbps")), `↓ ${fmtMbps(sum("down_mbps"))} · ↑ ${fmtMbps(sum("up_mbps"))}`],
+    ["Satisfacción media", sats.length ? fmtN(sats.reduce((a, b) => a + b, 0) / sats.length, 0) + " %" : "—", "calidad de conexión de los clientes"],
+  ];
+  $("#tiles").innerHTML = tiles.map(([l, v, d]) => `<div class="tile"><div class="l">${esc(l)}</div><div class="v">${esc(v)}</div><div class="d">${esc(d)}</div></div>`).join("");
+  $("#statsNote").textContent = `Una muestra cada ${cur.every} s · se actualiza sola`;
+  const mk = (idx) => aps.map((a) => ({ name: nameOf(a), color: color(a.mac),
+    pts: (hist.series[a.mac] || []).map((p) => [p[0], idx === "traffic" ? (p[2] == null ? null : p[2] + p[3]) : p[1], p[2], p[3]]) }));
+  const first = Math.min(...Object.values(hist.series).flat().map((p) => p[0]));
+  const span = isFinite(first) && first - (hist.now - hist.range) > hist.range * 0.1 ? ` · datos desde ${fmtFull(first)}` : "";
+  lineChart($("#chClients"), { title: "Clientes conectados", sub: `Por punto de acceso${span}`, series: mk("clients"), fmt: (v) => fmtN(v, 1), axisFmt: (v) => fmtN(v, 0), integer: true });
+  const ta = trafficAxis(mk("traffic"));
+  lineChart($("#chTraffic"), { title: "Tráfico WiFi", sub: `${ta.unit}, bajada + subida, por punto de acceso${span}`, series: mk("traffic"), fmt: fmtMbps,
+    axisFmt: ta.axisFmt,
+    tipExtra: (p) => p[2] != null ? `  ↓ ${fmtMbps(p[2])} · ↑ ${fmtMbps(p[3])}` : "" });
+  lineChart($("#chCu"), { title: "Uso del canal", sub: `% del tiempo que el canal está ocupado (por cualquier red), por AP${span}`,
+    series: aps.map((a) => ({ name: nameOf(a), color: color(a.mac), pts: (hist.series[a.mac] || []).map((p) => [p[0], p[5]]) })),
+    fmt: (v) => fmtN(v, 0) + " %", axisFmt: (v) => fmtN(v, 0), ticks: [0, 25, 50, 75, 100], ref: { v: cur.settings?.busy_channel_pct ?? 60, label: "muy ocupado" } });
+  const th = (cols) => "<tr>" + cols.map(([t, n]) => `<th class="${n ? "num" : ""}">${esc(t)}</th>`).join("") + "</tr>";
+  $("#apTable").innerHTML = th([["Punto de acceso"], ["Estado"], ["Canal", 1], ["Clientes", 1], ["Señal media", 1], ["Uso del canal", 1], ["CPU", 1], ["Memoria", 1], ["Satisfacción", 1], ["Bajada", 1], ["Subida", 1], ["Encendido", 1]]) +
+    aps.map((a) => `<tr><td${dv(nameOf(a))}><span class="key" style="background:${color(a.mac)}"></span>${esc(nameOf(a))}<span class="l2 ind">${esc(a.ip || "")}</span></td>
+      <td${dv(a.online ? 1 : 0)}><span class="st">${statusIcon(a.online ? "good" : "critical")}${a.online ? "En línea" : "Sin conexión"}</span></td>
+      <td class="num"${dv(a.channel)}>${a.channel ?? "—"}</td><td class="num"${dv(a.num_sta)}>${a.num_sta ?? "—"}</td><td class="num"${dv(a.sig)}>${a.sig != null ? a.sig + " dBm" : "—"}</td>
+      <td class="num"${dv(a.cu)}>${a.cu != null ? a.cu + " %" : "—"}</td><td class="num"${dv(a.cpu)}>${a.cpu != null ? fmtN(a.cpu, 0) + " %" : "—"}</td><td class="num"${dv(a.mem)}>${a.mem != null ? fmtN(a.mem, 0) + " %" : "—"}</td>
+      <td class="num"${dv(a.sat)}>${a.sat != null ? a.sat + " %" : "—"}</td><td class="num"${dv(a.down_mbps)}>${fmtMbps(a.down_mbps)}</td><td class="num"${dv(a.up_mbps)}>${fmtMbps(a.up_mbps)}</td><td class="num"${dv(a.uptime)}>${dur(a.uptime)}</td></tr>`).join("");
+  sortable($("#apTable"));
+  const apName = Object.fromEntries(cur.aps.map((a) => [a.mac, nameOf(a)]));
+  const cl = cur.clients.filter((c) => !statAp || c.ap_mac === statAp).map((c) => ({ ...c, ap_name: apName[c.ap_mac] || c.ap_name }));
+  const gone = (cur.recent_clients || []).filter((c) => (!statAp || c.ap_mac === statAp) && Date.now() / 1000 - c.last_seen <= statRange);
+  $("#clientCount").textContent = `(${cl.length} conectados${gone.length ? `, ${gone.length} desconectados en el periodo` : ""})`;
+  $("#clientTable").innerHTML = th([["Cliente"], ["IP"], ["Punto de acceso"], ["Señal"], ["Velocidad ↓/↑", 1], ["Descargado", 1], ["Subido", 1], ["Conectado", 1], ["Satisfacción", 1]]) +
+    (cl.length ? cl.map((c) => `<tr data-mac="${esc(c.mac)}" tabindex="0"><td${dv(cliSortName(c))}>${cliName(c)}</td><td${dv(ipKey(c.ip))}>${esc(c.ip || "—")}</td>
+      <td${dv(c.ap_name)}><span class="key" style="background:${color(c.ap_mac)}"></span>${esc(c.ap_name)}</td><td${dv(c.signal)}>${signalStatus(c.signal)}</td>
+      <td class="num"${dv(c.tx_rate)}>${c.tx_rate != null ? fmtN(c.tx_rate / 1000, 0) : "—"} / ${c.rx_rate != null ? fmtN(c.rx_rate / 1000, 0) : "—"} Mbps</td>
+      <td class="num"${dv(c.tx_bytes)}>${fmtBytes(c.tx_bytes)}</td><td class="num"${dv(c.rx_bytes)}>${fmtBytes(c.rx_bytes)}</td><td class="num"${dv(c.uptime)}>${dur(c.uptime)}</td>
+      <td class="num"${dv(c.satisfaction != null && c.satisfaction >= 0 ? c.satisfaction : null)}>${c.satisfaction != null && c.satisfaction >= 0 ? c.satisfaction + " %" : "—"}</td></tr>`).join("")
+      : `<tr><td colspan="9" class="muted">Ningún cliente conectado${statAp ? " a este AP" : ""}.</td></tr>`) +
+    gone.map((c) => `<tr class="gone" data-mac="${esc(c.mac)}" tabindex="0"><td${dv(cliSortName(c))}>${cliName(c)}</td><td${dv(ipKey(c.ip))}>${esc(c.ip || "—")}</td>
+      <td${dv(apName[c.ap_mac] || c.ap_name)}><span class="key" style="background:${color(c.ap_mac)}"></span>${esc(apName[c.ap_mac] || c.ap_name)}</td><td${dv(null)}><span class="st">${statusIcon("off")}Desconectado</span></td>
+      <td class="num"${dv(null)}>—</td><td class="num"${dv(null)}>—</td><td class="num"${dv(null)}>—</td><td class="num"${dv(c.last_seen)}>${esc(agoTs(c.last_seen))}</td><td class="num"${dv(null)}>—</td></tr>`).join("");
+  sortable($("#clientTable"));
+}
+
+// Eje de tráfico en una sola unidad (kbps o Mbps), elegida por el máximo visible
+function trafficAxis(series) {
+  const max = Math.max(0, ...series.flatMap((s) => s.pts.map((p) => p[1] || 0)));
+  const k = max < 0.1;
+  return { unit: k ? "kbps" : "Mbps", axisFmt: (v) => k ? fmtN(v * 1000, 0) : fmtN(v, v < 1 ? 2 : 1) };
+}
+
+// Nombre a mostrar de un cliente: su alias si lo tiene, con el nombre original en gris
+// ---- Tablas ordenables ----
+// Cada celda lleva su valor real en data-v (número o texto) para ordenar por él y no por lo que se muestra.
+// El orden elegido se recuerda en el navegador y se vuelve a aplicar cada vez que la tabla se redibuja.
+const dv = (v) => ` data-v="${v == null ? "" : esc(String(v))}"`;
+const cliSortName = (c) => c.alias || c.hostname || c.mac;
+const ipKey = (ip) => ip ? ip.split(".").map((n) => n.padStart(3, "0")).join(".") : null;
+let sortState = {};
+try { sortState = JSON.parse(localStorage.getItem("uapman.orden") || "{}") || {}; } catch { sortState = {}; }
+function sortable(table, key = table.id) {
+  const hdr = table.rows[0];
+  if (!hdr) return;
+  table.dataset.sortKey = key;
+  [...table.rows].slice(1).forEach((r, i) => { if (r.dataset.i == null) r.dataset.i = i; });  // orden original, para poder volver a él
+  const st = sortState[key];
+  [...hdr.cells].forEach((th, i) => {
+    const label = th.dataset.label ??= th.textContent, num = th.classList.contains("num");  // el texto ya puede llevar la flecha
+    const on = st && st.col === i;
+    th.setAttribute("aria-sort", on ? (st.dir > 0 ? "ascending" : "descending") : "none");
+    th.innerHTML = `<button type="button" class="sortbtn" data-col="${i}" title="Ordenar por ${esc(label)}">` +
+      `<span>${esc(label)}</span><span class="arrow" aria-hidden="true">${on ? (st.dir > 0 ? "▲" : "▼") : ""}</span></button>`;
+    if (num) th.firstChild.classList.add("rev");
+  });
+  if (!table.dataset.sortable) {
+    table.dataset.sortable = "1";
+    table.addEventListener("click", (e) => {
+      const b = e.target.closest(".sortbtn");
+      if (!b) return;
+      const k = table.dataset.sortKey, col = +b.dataset.col, cur = sortState[k];
+      // 1er clic: los números de mayor a menor (lo más interesante arriba), el texto de la A a la Z;
+      // 2º clic: al revés; 3er clic: sin ordenar (el orden original)
+      const th0 = table.rows[0].cells[col];
+      const first = th0.classList.contains("num") || th0.dataset.label.startsWith("Señal") ? -1 : 1;   // señal: la más fuerte arriba
+      if (!cur || cur.col !== col) sortState[k] = { col, dir: first };
+      else if (cur.dir === first) sortState[k] = { col, dir: -first };
+      else delete sortState[k];
+      try { localStorage.setItem("uapman.orden", JSON.stringify(sortState)); } catch {}
+      // todas las tablas que comparten este orden (p. ej. las redes vecinas de cada AP)
+      document.querySelectorAll("table[data-sort-key]").forEach((t) => {
+        if (t.dataset.sortKey !== k) return;
+        sortable(t, k);
+        if (!sortState[k]) applySort(t, null, 1);
+      });
+      table.rows[0].cells[col].querySelector("button").focus({ preventScroll: true });
+    });
+  }
+  if (st) applySort(table, st.col, st.dir);
+}
+function applySort(table, col, dir) {
+  const ncol = table.rows[0].cells.length;
+  const rows = [...table.rows].slice(1);
+  const val = (r) => { if (col == null) return r.dataset.i ?? ""; const c = r.cells[col]; return c ? (c.dataset.v ?? c.textContent.trim()) : ""; };
+  const cmp = (a, b) => {
+    const va = val(a), vb = val(b);
+    if (va === "" || vb === "") return va === "" && vb === "" ? 0 : va === "" ? 1 : -1;   // sin dato, siempre al final
+    const na = Number(va), nb = Number(vb);
+    const r = !isNaN(na) && !isNaN(nb) ? na - nb : va.localeCompare(vb, "es", { numeric: true, sensitivity: "base" });
+    return r * dir;
+  };
+  // Las filas especiales (aviso de «ningún cliente») se quedan arriba; los desconectados, siempre debajo de los conectados
+  const fixed = rows.filter((r) => r.cells.length !== ncol);
+  const live = rows.filter((r) => r.cells.length === ncol && !r.classList.contains("gone")).sort(cmp);
+  const gone = rows.filter((r) => r.cells.length === ncol && r.classList.contains("gone")).sort(cmp);
+  const body = table.rows[0].parentNode;
+  for (const r of [...fixed, ...live, ...gone]) body.append(r);
+}
+
+// «WPA/WPA2 (TKIP/AES/CCMP)» → protocolo y, más pequeño, los cifrados (el texto completo, en el tooltip)
+function secLabel(sec) {
+  if (!sec) return "abierta";
+  const m = /^(.*?)\s*\((.*)\)$/.exec(sec);
+  return m ? `<span title="${esc(sec)}">${esc(m[1])}<span class="l2">${esc(m[2])}</span></span>` : esc(sec);
+}
+
+// ---- Desplegables que no se cierran cuando la página se redibuja (cada minuto) ----
+const openDet = new Set();
+document.addEventListener("toggle", (e) => {
+  const k = e.target.dataset?.keep;
+  if (k) e.target.open ? openDet.add(k) : openDet.delete(k);
+}, true);
+function keepOpen(det, key) { det.dataset.keep = key; if (openDet.has(key)) det.open = true; }
+
+function cliName(c) {
+  const host = c.hostname || "(sin nombre)";
+  const note = c.note ? ` <span class="tag" title="${esc(c.note)}">nota</span>` : "";
+  // el nombre del equipo y la MAC, en una segunda línea: la columna no se ensancha y caben todas
+  return c.alias ? `<b>${esc(c.alias)}</b>${note}<span class="l2">${esc(host)} · ${esc(c.mac)}</span>`
+                 : `${esc(host)}${note}<span class="l2">${esc(c.mac)}</span>`;
+}
+// MAC "local" (aleatoria): segundo dígito 2, 6, A o E
+const isRandomMac = (mac) => (parseInt(mac[1], 16) & 2) === 2;
+
+// El tooltip tiene que estar dentro del diálogo abierto (si lo hay): un <dialog> modal se dibuja
+// en una capa por encima de toda la página y taparía al tooltip si este se queda en <body>.
+function tipEl() {
+  const tip = document.getElementById("tip");
+  const open = document.querySelectorAll("dialog[open]");  // el de la gráfica va después del del cliente: queda encima
+  const host = open[open.length - 1] || document.body;
+  if (tip.parentNode !== host) host.append(tip);
+  return tip;
+}
+
+// ---- Gráfica ampliada: clic en una gráfica → la misma, más grande, en un diálogo ----
+function zoomable(fig, render) {
+  fig._zoom = render;
+  fig.classList.toggle("zoomable", !!render);
+  if (render) fig.title = "Pulsa para ampliar"; else fig.removeAttribute("title");
+}
+function openZoom(fig) {
+  if (!fig._zoom) return;
+  const dlg = $("#chartDlg"), big = $("#chBig");
+  big.replaceChildren();
+  const period = document.querySelector("#rangeSeg button.on")?.textContent || "";
+  const who = fig.closest("dialog") ? $("#cliTitle").textContent : fig.closest("#neigh") ? "Redes vecinas" : "Estadísticas";
+  $("#chartWhere").textContent = fig.closest("#neigh") ? who : `${who} · ${period}`;
+  if (!dlg.open) dlg.showModal();
+  fig._zoom(big);   // se dibuja ya con el ancho del diálogo
+  big.querySelector("svg")?.focus({ preventScroll: true });
+}
+document.addEventListener("click", (e) => {
+  const svg = e.target.closest?.(".zoomable > svg");
+  if (svg) { tipEl().hidden = true; openZoom(svg.parentElement); }
+});
+$("#chartClose").onclick = () => $("#chartDlg").close();
+// (el contenido se sustituye al abrir; vaciarlo al cerrar podía borrar una gráfica recién abierta)
+$("#chartDlg").addEventListener("close", () => { tipEl().hidden = true; });
+
+// ---- Cerrar cualquier diálogo al pulsar fuera de él (en el fondo oscuro) ----
+// Solo si el clic empieza y acaba fuera: así no se cierra al seleccionar texto y soltar fuera.
+document.querySelectorAll("dialog").forEach((dlg) => {
+  const outside = (e) => {
+    const r = dlg.getBoundingClientRect();
+    return e.target === dlg && (e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom);
+  };
+  let downOutside = false;
+  dlg.addEventListener("pointerdown", (e) => { downOutside = outside(e); });
+  dlg.addEventListener("click", (e) => { if (downOutside && outside(e)) dlg.close(); downOutside = false; });
+});
+
+// ---- Alertas ----
+const agoTs = (ts) => { const s = Math.max(0, Math.floor(Date.now() / 1000 - ts)); return s < 90 ? "hace un momento" : "hace " + dur(s); };
+const LEVEL = { critical: ["critical", "Crítica"], warning: ["warning", "Aviso"], info: ["off", "Suceso"] };
+function renderAlerts(list) {
+  const box = $("#alerts"); box.replaceChildren();
+  for (const a of list) {
+    const [icon, label] = LEVEL[a.severity] || LEVEL.warning;
+    const d = document.createElement("div"); d.className = "alert " + a.severity; d.setAttribute("role", "status");
+    d.innerHTML = statusIcon(icon);
+    const l = document.createElement("span"); l.className = "lvl"; l.textContent = label;
+    const m = document.createElement("span"); m.textContent = a.message;
+    const w = document.createElement("span"); w.className = "when"; w.textContent = "desde " + agoTs(a.start);
+    d.append(l, m, w); box.append(d);
+  }
+  setBadge(list);
+}
+function setBadge(list) {
+  const b = $("#alertBadge");
+  b.hidden = !list.length; b.textContent = list.length;
+  b.className = "badge" + (list.some((a) => a.severity === "critical") ? "" : " warning");
+  b.title = list.length ? `${list.length} alerta(s) activa(s)` : "";
+}
+async function pollAlerts() {
+  try { const r = await api("/api/panel/avisos"); setBadge(r.active); showLogTab(r.logs); } catch {}
+}
+// La pestaña Registros solo existe si algún AP envía los suyos a uapman.
+function showLogTab(on) {
+  $("#tabLog").hidden = !on;
+  if (!on && !$("#logView").hidden) showTab("aps");
+}
+if (location.hash !== "#registros") pollAlerts(); setInterval(() => { if (!document.hidden && $("#statsView").hidden) pollAlerts(); }, 60000);
+
+// ---- Historial de un cliente ----
+let cliMac = null;
+async function openClient(mac) {
+  cliMac = mac;
+  const dlg = $("#cliDlg");
+  $("#cliTitle").textContent = "Cargando…"; $("#cliSub").textContent = ""; $("#cliNote").textContent = "";
+  $("#aliasForm").reset(); $("#aliasBox").open = false;
+  $("#chCliAp").replaceChildren(); $("#chCliSig").replaceChildren(); $("#chCliTr").replaceChildren();
+  if (!dlg.open) dlg.showModal();
+  try {
+    const h = await api(`/api/panel/cliente?mac=${encodeURIComponent(mac)}&range=${statRange}`);
+    if (cliMac !== mac) return;
+    const apName = Object.fromEntries((statData?.cur.aps || []).map((a) => [a.mac, a.name && a.name !== "UBNT" ? a.name : (a.model || a.mac)]));
+    h.subRest = `${h.mac} · ${h.ip || "sin IP"} · visto por primera vez ${fmtFull(h.first_seen)} · última vez ${agoTs(h.last_seen)} en ${apName[h.ap_mac] || h.ap_mac}`;
+    showCliHead(h);
+    const opts = { t0: h.now - h.range, t1: h.now, gap: h.gap, margins: { l: 62, r: 104 } };   // los mismos que la banda de AP
+    apTimeline($("#chCliAp"), h, apName);
+    const marks = h.roams.map((rm) => ({ t: rm.ts, label: "↔" }));
+    const tipAp = (p) => p[4] ? `  en ${apName[p[4]] || p[4]}` : "";
+    const sig = h.points.map((p) => p[1]).filter((v) => v != null);
+    const lo = Math.min(-90, Math.floor((Math.min(...sig) - 5) / 10) * 10), hi = Math.max(-30, Math.ceil((Math.max(...sig) + 5) / 10) * 10);
+    const ticks = []; for (let v = lo; v <= hi; v += 10) ticks.push(v);
+    lineChart($("#chCliSig"), { ...opts, marks, title: "Señal", sub: "dBm (más cerca de 0 = mejor)", ticks,
+      marksNote: [" · ↔ = cambio de AP", " · los cambios de AP, en la banda «Punto de acceso» (son demasiados para marcarlos aquí)"], ref: { v: statData?.cur.settings?.weak_signal_dbm ?? -70, label: "por debajo: señal débil" },
+      series: [{ name: "Señal", color: "var(--s1)", pts: h.points.map((p) => [p[0], p[1], null, null, p[4]]) }],
+      fmt: (v) => fmtN(v, 0) + " dBm", axisFmt: (v) => fmtN(v, 0), tipExtra: tipAp });
+    const tser = [{ name: "Bajada", color: "var(--s1)", pts: h.points.map((p) => [p[0], p[2], null, null, p[4]]) },
+                  { name: "Subida", color: "var(--s2)", pts: h.points.map((p) => [p[0], p[3], null, null, p[4]]) }];
+    const ta = trafficAxis(tser);
+    lineChart($("#chCliTr"), { ...opts, title: "Tráfico", sub: ta.unit, fmt: fmtMbps, axisFmt: ta.axisFmt, series: tser, tipExtra: tipAp });
+  } catch (err) { $("#cliTitle").textContent = "No se pudo cargar"; toast(err.message); }
+}
+// Banda de tiempo: a qué AP estuvo conectado el cliente en cada momento, y lista de cambios de AP
+function apTimeline(fig, h, apName, big) {
+  fig.replaceChildren();
+  zoomable(fig, big ? null : (f) => apTimeline(f, h, apName, true));
+  const h3 = document.createElement("h3"); h3.textContent = "Punto de acceso"; fig.append(h3);
+  const sub = document.createElement("div"); sub.className = "csub";
+  const n = h.roams.length;
+  sub.textContent = n ? `${n} cambio${n > 1 ? "s" : ""} de AP (roaming) en este periodo` : "Sin cambios de AP en este periodo";
+  fig.append(sub);
+  if (!h.segments.length) { const e = document.createElement("div"); e.className = "empty-c"; e.textContent = "No estuvo conectado en este periodo."; fig.append(e); return; }
+  const used = [...new Set(h.segments.map((g) => g[2]))];
+  if (used.length > 1) {
+    const lg = document.createElement("div"); lg.className = "legend";
+    for (const a of used) { const it = document.createElement("span"); const k = document.createElement("i"); k.style.cssText = `background:${color(a)};height:10px;width:10px;border-radius:2px`; it.append(k, document.createTextNode(apName[a] || a)); lg.append(it); }
+    fig.append(lg);
+  }
+  const W = Math.max(320, fig.clientWidth - 32), H = big ? 90 : 58, m = { l: 62, r: 104, t: 6, b: 24 };
+  const iw = W - m.l - m.r, t0 = h.now - h.range, t1 = h.now;
+  const x = (t) => m.l + (Math.min(t1, Math.max(t0, t)) - t0) / (t1 - t0) * iw;
+  const svg = el("svg", { viewBox: `0 0 ${W} ${H}`, height: H, role: "img", "aria-label": "Punto de acceso al que estuvo conectado en cada momento" });
+  svg.append(el("line", { x1: m.l, x2: m.l + iw, y1: m.t + 24, y2: m.t + 24, stroke: "var(--axis)", "stroke-width": 1 }));
+  svg.append(el("text", { x: m.l - 8, y: m.t + 16, "text-anchor": "end", "font-size": 11, fill: "var(--ink-2)" }, "AP"));
+  const minW = Math.max(2, iw / 400);
+  for (const [a, b, ap] of h.segments) {
+    const xa = x(a), w = Math.max(minW, x(b) - xa - 2);  // 2 px de separación entre tramos
+    const r = el("rect", { x: xa, y: m.t + 4, width: w, height: 18, rx: Math.min(4, w / 2), fill: color(ap), tabindex: 0 });
+    const show = (ev) => {
+      const tip = tipEl(); tip.replaceChildren();
+      const hd = document.createElement("div"); hd.className = "t"; hd.textContent = `${fmtFull(a)} → ${fmtFull(b)}`; tip.append(hd);
+      const row = document.createElement("div"); row.className = "r";
+      const k = document.createElement("i"); k.style.background = color(ap);
+      const v = document.createElement("b"); v.textContent = apName[ap] || ap;
+      const d = document.createElement("span"); d.textContent = dur(Math.max(STATS_MIN, b - a)); row.append(k, v, d); tip.append(row);
+      tip.hidden = false;
+      const bx = r.getBoundingClientRect(), px = ev?.clientX ?? bx.left + bx.width / 2, py = ev?.clientY ?? bx.top;
+      tip.style.left = Math.min(window.innerWidth - tip.offsetWidth - 8, px + 14) + "px"; tip.style.top = (py + 14) + "px";
+    };
+    r.addEventListener("pointermove", show); r.addEventListener("focus", () => show());
+    r.addEventListener("pointerleave", () => { tipEl().hidden = true; }); r.addEventListener("blur", () => { tipEl().hidden = true; });
+    svg.append(r);
+  }
+  for (const rm of h.roams) svg.append(el("line", { x1: x(rm.ts) - 1, x2: x(rm.ts) - 1, y1: m.t, y2: m.t + 26, stroke: "var(--ink-1)", "stroke-width": 1 }));
+  drawTimeAxis(svg, x, t0, t1, iw, H - 4);
+  fig.append(svg);
+  if (n) {
+    const det = document.createElement("details"); det.open = n <= 5;
+    const sm = document.createElement("summary"); sm.textContent = `Cambios de AP (${n})`; det.append(sm);
+    const tb = document.createElement("table"); tb.className = "data";
+    tb.innerHTML = "<tr><th>Cuándo</th><th>De</th><th>A</th><th class='num'>Señal antes</th><th class='num'>Señal después</th></tr>" +
+      [...h.roams].reverse().map((rm) => `<tr><td>${esc(fmtFull(rm.ts))}</td>
+        <td><span class="key" style="background:${color(rm.from)}"></span>${esc(apName[rm.from] || rm.from)}</td>
+        <td><span class="key" style="background:${color(rm.to)}"></span>${esc(apName[rm.to] || rm.to)}</td>
+        <td class="num">${rm.sig_before != null ? rm.sig_before + " dBm" : "—"}</td><td class="num">${rm.sig_after != null ? rm.sig_after + " dBm" : "—"}</td></tr>`).join("");
+    const w = document.createElement("div"); w.className = "tablewrap"; w.append(tb); det.append(w); fig.append(det);
+  }
+}
+const STATS_MIN = 60;
+
+let cliInfo = null;
+function showCliHead(h) {
+  cliInfo = h;
+  $("#cliTitle").textContent = h.alias || h.hostname || "(sin nombre)";
+  $("#cliNote").textContent = h.note || "";
+  $("#cliSub").textContent = (h.alias ? (h.hostname || "(sin nombre)") + " · " : "") + (h.subRest || "");
+  $("#a-alias").value = h.alias || ""; $("#a-note").value = h.note || "";
+  const w = $("#aliasWarn");
+  w.hidden = !isRandomMac(h.mac);
+  w.textContent = "Este dispositivo usa una MAC aleatoria. Si la cambia, el gestor lo verá como un cliente nuevo y el alias no le seguirá. " +
+    "Para evitarlo, desactiva la «MAC aleatoria» o «dirección privada» de esta WiFi en el propio dispositivo.";
+}
+async function saveAlias(alias, note) {
+  if (!cliInfo) return;
+  try {
+    const r = await api("/api/panel/alias", { mac: cliInfo.mac, alias, note });
+    showCliHead({ ...cliInfo, alias: r.alias, note: r.note });
+    for (const c of [...(statData?.cur.clients || []), ...(statData?.cur.recent_clients || [])])
+      if (c.mac === r.mac) { c.alias = r.alias; c.note = r.note; }
+    renderStats(); loadStats();
+    $("#aliasBox").open = false;
+    toast(r.alias || r.note ? "Alias guardado" : "Alias quitado");
+  } catch (err) { toast("No se pudo guardar: " + err.message); }
+}
+$("#aliasForm").onsubmit = (e) => { e.preventDefault(); saveAlias($("#a-alias").value, $("#a-note").value); };
+$("#aliasClear").onclick = () => saveAlias("", "");
+$("#cliClose").onclick = () => $("#cliDlg").close();
+$("#cliDlg").addEventListener("close", () => { cliMac = null; tipEl().hidden = true; });
+$("#clientTable").addEventListener("click", (e) => { const r = e.target.closest("tr[data-mac]"); if (r) openClient(r.dataset.mac); });
+$("#clientTable").addEventListener("keydown", (e) => { const r = e.target.closest("tr[data-mac]"); if (r && (e.key === "Enter" || e.key === " ")) { e.preventDefault(); openClient(r.dataset.mac); } });
+
+// ---- Redes vecinas ----
+let neighData = null;
+async function loadNeighbors() { try { neighData = await api("/api/panel/vecinos"); renderNeighbors(); } catch (err) { toast(err.message); } }
+function channelChart(fig, ap, sc, big) {
+  const W = Math.max(260, fig.clientWidth - (fig.classList.contains("chart") ? 32 : 0)), H = big ? Math.max(300, Math.min(520, window.innerHeight - 300)) : 204, m = { l: 40, r: 6, t: 24, b: 40 };
+  const iw = W - m.l - m.r, ih = H - m.t - m.b, lo = -100, hi = -20;
+  const y = (v) => m.t + ih - (Math.min(hi, Math.max(lo, v)) - lo) / (hi - lo) * ih;
+  const n = sc.channels.length, col = iw / n, bw = Math.min(24, col * 0.6);
+  const svg = el("svg", { viewBox: `0 0 ${W} ${H}`, height: H, role: "img", "aria-label": `Interferencia por canal vista por ${ap.name}` });
+  for (let v = lo; v <= hi; v += 20) {
+    svg.append(el("line", { x1: m.l, x2: m.l + iw, y1: y(v), y2: y(v), stroke: v === lo ? "var(--axis)" : "var(--grid)", "stroke-width": 1 }));
+    svg.append(el("text", { x: m.l - 8, y: y(v) + 4, "text-anchor": "end", "font-size": 11, fill: "var(--ink-2)" }, v));
+  }
+  svg.append(el("text", { x: m.l - 8, y: 10, "text-anchor": "end", "font-size": 11, fill: "var(--ink-2)" }, "dBm"));
+  const nets = sc.networks;
+  sc.channels.forEach((c, i) => {
+    const cx = m.l + col * i + col / 2;
+    if (c.interference != null) {
+      const top = y(c.interference), base = y(lo), r = Math.min(4, (base - top) / 2), x0 = cx - bw / 2;
+      svg.append(el("path", { d: `M${x0},${base}V${top + r}Q${x0},${top} ${x0 + r},${top}H${x0 + bw - r}Q${x0 + bw},${top} ${x0 + bw},${top + r}V${base}Z`, fill: color(ap.mac) }));
+    }
+    svg.append(el("text", { x: cx, y: H - 24, "text-anchor": "middle", "font-size": 11, fill: "var(--ink-2)", style: "font-variant-numeric: tabular-nums" }, c.channel));
+    const tag = c.channel === sc.current && c.channel === sc.recommended ? "actual ✓" : c.channel === sc.current ? "actual" : c.channel === sc.recommended ? "mejor" : "";
+    if (tag) svg.append(el("text", { x: cx, y: H - 8, "text-anchor": "middle", "font-size": 11, "font-weight": 600, fill: "var(--ink-1)" }, tag));
+    const hit = el("rect", { x: m.l + col * i, y: m.t, width: col, height: ih + 30, fill: "transparent", tabindex: 0 });
+    const show = (ev) => {
+      const tip = tipEl(); tip.replaceChildren();
+      const hd = document.createElement("div"); hd.className = "t"; hd.textContent = `Canal ${c.channel}${tag ? " · " + tag : ""}`; tip.append(hd);
+      const r = document.createElement("div"); r.className = "r";
+      const b = document.createElement("b"); b.textContent = c.interference != null ? `${fmtN(c.interference, 0)} dBm` : "sin interferencias";
+      const s = document.createElement("span"); s.textContent = "interferencia estimada"; r.append(b, s); tip.append(r);
+      const here = nets.filter((x) => x.channel === c.channel);
+      for (const x of here.slice(0, 6)) { const q = document.createElement("div"); q.className = "r"; const bb = document.createElement("b"); bb.textContent = `${x.signal} dBm`; const ss = document.createElement("span"); ss.textContent = x.essid || "(red oculta)"; q.append(bb, ss); tip.append(q); }
+      if (here.length > 6) { const q = document.createElement("div"); q.className = "t"; q.textContent = `y ${here.length - 6} más`; tip.append(q); }
+      tip.hidden = false;
+      const bx = hit.getBoundingClientRect(), px = ev?.clientX ?? bx.right, py = ev?.clientY ?? bx.top;
+      tip.style.left = Math.min(window.innerWidth - tip.offsetWidth - 8, px + 14) + "px"; tip.style.top = (py + 14) + "px";
+    };
+    hit.addEventListener("pointermove", show); hit.addEventListener("focus", () => show());
+    hit.addEventListener("pointerleave", () => { tipEl().hidden = true; }); hit.addEventListener("blur", () => { tipEl().hidden = true; });
+    svg.append(hit);
+  });
+  fig.append(svg);
+}
+let nbBusy = false;   // cambiando de canal o escaneando: no se redibuja (se perdería el progreso y se podría pulsar otra vez)
+function renderNeighbors() {
+  if (!neighData || nbBusy) return;
+  const box = $("#neigh"); box.replaceChildren();
+  const draws = [];   // las gráficas se dibujan con todas las tarjetas ya colocadas (si no, la 1ª mide el ancho de toda la fila)
+  const ownSerial = new Set((statData?.cur.aps || []).map((a) => a.mac.replaceAll(":", "").toUpperCase()));
+  for (const ap of neighData.aps.filter((a) => !statAp || a.mac === statAp)) {
+    const fig = document.createElement("figure"); fig.className = "chart";
+    box.append(fig);   // en la página antes de dibujar: la gráfica necesita el ancho de la tarjeta
+    const head = document.createElement("div"); head.className = "nb-head";
+    const h3 = document.createElement("h3"); h3.innerHTML = `<span class="key" style="background:${color(ap.mac)}"></span>`; h3.append(ap.name);
+    const btn = document.createElement("button"); btn.type = "button"; btn.textContent = ap.scan ? "Volver a escanear" : "Escanear ahora"; btn.disabled = !ap.online;
+    btn.title = ap.online ? "" : "El AP no está en línea";
+    btn.onclick = () => scanAp(ap, btn);
+    head.append(h3, btn); fig.append(head);
+    const sub = document.createElement("div"); sub.className = "csub";
+    const sc = ap.scan;
+    if (!sc) {
+      sub.textContent = `Canal actual: ${ap.channel ?? "—"} · Aún no se ha escaneado.`;
+      fig.append(sub);
+      const e = document.createElement("div"); e.className = "empty-c";
+      e.textContent = "Pulsa «Escanear ahora». Durante unos 10 segundos los clientes de este AP se quedarán sin WiFi.";
+      fig.append(e); continue;
+    }
+    sub.textContent = `Escaneado ${agoTs(sc.ts)} · ${sc.networks.length} red(es) a la vista`;
+    fig.append(sub);
+    const rec = document.createElement("div"); rec.className = "nb-rec";
+    rec.textContent = sc.current == null ? `Mejor canal ahora: ${sc.recommended}.`
+      : sc.recommended === sc.current ? `El canal actual (${sc.current}) es el mejor de 1, 6 y 11.`
+      : sc.gain_db != null && sc.gain_db < 3 ? `El canal ${sc.recommended} está un poco más libre que el actual (${sc.current}), pero la diferencia es pequeña.`
+      : `Recomendado: canal ${sc.recommended}. Tendría unos ${fmtN(sc.gain_db, 0)} dB menos de interferencia que el actual (${sc.current}).`;
+    const old = Date.now() / 1000 - sc.ts > 6 * 3600;
+    if (ap.auto) rec.append(` (El AP tiene el canal en automático; ahora está usando el ${sc.current}.)`);
+    if (old) rec.append(sc.recommended !== sc.current ? " El escaneo tiene más de 6 horas: vuelve a escanear antes de cambiar de canal."
+                                                       : " El escaneo tiene más de 6 horas: vuelve a escanear para confirmarlo.");
+    if (sc.current != null && sc.recommended !== sc.current && ap.online) {
+      const cb = document.createElement("button"); cb.type = "button";
+      cb.className = !old && sc.gain_db != null && sc.gain_db >= 3 ? "primary" : "";
+      cb.textContent = cb.dataset.label = `Cambiar al canal ${sc.recommended}`;
+      cb.onclick = () => changeChannel(ap, sc.recommended, cb, old ? agoTs(sc.ts) : "");
+      rec.append(" ", cb);
+    }
+    fig.append(rec);
+    const plot = document.createElement("div"); plot.className = "nb-plot"; fig.append(plot);
+    draws.push(() => channelChart(plot, ap, sc));
+    zoomable(plot, (f) => {
+      const h = document.createElement("h3"); h.textContent = `${ap.name}: interferencia por canal`;
+      const d = document.createElement("div"); d.className = "csub"; d.textContent = `Escaneado ${agoTs(sc.ts)} · ${sc.networks.length} red(es) · canal actual ${sc.current ?? "—"}, recomendado ${sc.recommended}`;
+      f.append(h, d); channelChart(f, ap, sc, true);
+    });
+    const det = document.createElement("details"); const sm = document.createElement("summary"); sm.textContent = `Ver las ${sc.networks.length} redes`; det.append(sm);
+    keepOpen(det, "redes:" + ap.mac);
+    const tb = document.createElement("table"); tb.className = "data";
+    // los datos secundarios (BSSID, ancho de canal, cifrados) van en una segunda línea para que la tabla quepa en media pantalla
+    tb.className = "data nbt";
+    tb.innerHTML = "<tr><th>Red</th><th class='num'>Canal</th><th>Señal</th><th>Seguridad</th></tr>" +
+      sc.networks.map((x) => `<tr><td${dv(x.essid || "~")}>${esc(x.essid || "(red oculta)")}${x.serial && ownSerial.has(x.serial.toUpperCase()) ? '<span class="tag">tu AP</span>' : ""}<span class="l2">${esc(x.bssid)}</span></td>
+        <td class="num"${dv(x.channel)}>${x.channel ?? "—"}<span class="l2">${x.bw ?? "—"} MHz</span></td><td${dv(x.signal)}>${signalStatus(x.signal)}</td>
+        <td${dv(x.security || "abierta")}>${secLabel(x.security)}</td></tr>`).join("");
+    sortable(tb, "vecinos");   // el mismo orden para las tablas de todos los AP
+    const w = document.createElement("div"); w.className = "tablewrap"; w.append(tb); det.append(w); fig.append(det);
+  }
+  draws.forEach((d) => d());
+}
+async function changeChannel(nb, ch, btn, oldScan) {
+  const cur = statData?.cur.aps.find((a) => a.mac === nb.mac);
+  if (!cur?.ip) return toast("El AP no está en línea");
+  const n = cur.num_sta || 0;
+  if (!confirm(`Cambiar «${nb.name}» del canal ${nb.channel} al ${ch}.\n\nSe guarda en el AP y se reinicia: durante 1–2 minutos ` +
+               `${n ? `sus ${n} cliente(s) se quedarán sin WiFi y luego se reconectarán solos` : "no emitirá WiFi"}.\n` +
+               (nb.auto ? `Ahora tiene el canal en AUTOMÁTICO: pasará a quedar FIJO en el ${ch}.\n` : `El canal queda fijo en el ${ch}.\n`) +
+               `Se puede volver a cambiar (o a automático) desde la configuración del AP.\n` +
+               (oldScan ? `\nOjo: la recomendación sale de un escaneo de ${oldScan}; conviene volver a escanear antes.\n` : "") +
+               `\n¿Continuar?`)) return;
+  if (saving || nbBusy) return toast("Espera a que termine el cambio en curso");
+  nbBusy = true; btn.disabled = true; btn.textContent = "Guardando…";
+  try {
+    const r = await api("/api/ap/apply", { ip: cur.ip, changes: { channel: String(ch) } });
+    if (!r.changed?.length) { nbBusy = false; btn.disabled = false; btn.textContent = btn.dataset.label; return toast(`El AP ya tenía el canal ${ch} guardado`); }
+    await waitForAp({ ip: cur.ip, oldIp: cur.ip, mac: nb.mac }, r.expect, btn, r.changed.length);
+    nbBusy = false; await loadStats(); await loadNeighbors();
+  } catch (err) { nbBusy = false; toast("No se pudo cambiar el canal: " + err.message); btn.disabled = false; btn.textContent = btn.dataset.label; }
+}
+async function scanAp(ap, btn) {
+  const cur = statData?.cur.aps.find((a) => a.mac === ap.mac);
+  const n = cur?.num_sta || 0;
+  if (!confirm(`Escanear redes vecinas con «${ap.name}».\n\nDurante unos 10 segundos ${n ? `sus ${n} cliente(s) se quedarán sin WiFi` : "el AP dejará de emitir"} y luego se reconectarán solos. ¿Continuar?`)) return;
+  if (saving || nbBusy) return toast("Espera a que termine el cambio en curso");
+  nbBusy = true; btn.disabled = true; btn.textContent = "Escaneando…";
+  try {
+    const r = await api("/api/panel/vecinos/buscar", { mac: ap.mac });
+    const i = neighData.aps.findIndex((a) => a.mac === ap.mac); if (i >= 0) neighData.aps[i] = r;
+    nbBusy = false; renderNeighbors(); toast("Escaneo terminado");
+  } catch (err) { nbBusy = false; toast("No se pudo escanear: " + err.message); btn.disabled = false; btn.textContent = "Escanear ahora"; }
+}
+
+// ---- Historial de eventos ----
+$("#eventsBox").addEventListener("toggle", async (e) => { if (e.target.open) loadEvents(); });
+async function loadEvents() {
+  try {
+    const ev = await api("/api/panel/sucesos");
+    const rows = [...ev.active, ...ev.recent];
+    $("#eventTable").innerHTML = "<tr><th>Cuándo</th><th>Tipo</th><th>Qué pasó</th><th class='num'>Duración</th></tr>" +
+      (rows.length ? rows.map((a) => {
+        const [icon, label] = LEVEL[a.severity] || LEVEL.warning;
+        const d = a.end == null ? "sigue activa" : a.end === a.start ? "—" : dur(a.end - a.start);
+        return `<tr><td>${esc(fmtFull(a.start))}</td><td><span class="st">${statusIcon(icon)}${esc(label)}</span></td><td>${esc(a.message)}</td><td class="num">${esc(d)}</td></tr>`;
+      }).join("") : `<tr><td colspan="4" class="muted">Sin alertas ni eventos en los últimos 7 días.</td></tr>`);
+  } catch (err) { toast(err.message); }
+}
+
+function showTab(name) {
+  const stats = name === "stats", set = name === "set", log = name === "log", aps = !stats && !set && !log;
+  for (const [id, on] of [["tabAps", aps], ["tabStats", stats], ["tabLog", log], ["tabSet", set]]) $("#" + id).setAttribute("aria-selected", on);
+  $("#statsView").hidden = !stats; $("#setView").hidden = !set; $("#logView").hidden = !log; $("#layout").hidden = !aps;
+  clearInterval(statTimer);
+  if (stats) { loadStats(); statTimer = setInterval(() => { if (!document.hidden) loadStats(); }, 60000); }
+  if (log) { loadLogs(); statTimer = setInterval(() => { if (!document.hidden) loadLogs(); }, 10000); }
+  if (set) loadSettings();
+  if (aps) planAps(0);
+  history.replaceState(null, "", stats ? "#estadisticas" : log ? "#registros" : set ? "#ajustes" : "#");
+}
+$("#tabAps").onclick = () => showTab("aps");
+$("#tabStats").onclick = () => showTab("stats");
+$("#tabLog").onclick = () => showTab("log");
+$("#tabSet").onclick = () => showTab("set");
+
+// ---- Registros ---- (los mensajes llegan de la red: siempre escapados)
+const LOG_PAGE = 200;
+let logCount = LOG_PAGE, logSeq = 0, logBusy = null, logSig = "";
+const SEV = ["Emergencia", "Alerta", "Crítico", "Error", "Aviso", "Nota", "Info", "Detalle"];
+async function loadLogs() {
+  const seq = ++logSeq, p = new URLSearchParams({ level: $("#logLevel").value, limit: logCount });
+  if ($("#logAp").value) p.set("mac", $("#logAp").value);
+  if ($("#logQ").value.trim()) p.set("q", $("#logQ").value.trim());
+  let r;
+  try { r = await api("/api/panel/registros?" + p); } catch (err) { if (seq === logSeq) $("#logNote").textContent = "No se pudieron cargar: " + err.message; return; }
+  if (seq !== logSeq) return;   // ya hay otra petición más nueva
+  const cur = $("#logAp").value, names = JSON.stringify(r.aps.map((a) => [a.mac, a.name]));
+  if ($("#logAp").dataset.k !== names) {
+    $("#logAp").innerHTML = '<option value="">Todos los AP</option>' + r.aps.map((a) => `<option value="${esc(a.mac)}">${esc(a.name)}</option>`).join("");
+    $("#logAp").value = cur; $("#logAp").dataset.k = names;
+  }
+  if (!logBusy) drawLogAps(r);
+  const day = (t) => new Date(t * 1000).toDateString(), today = new Date().toDateString();
+  const when = (t) => (day(t) === today ? "" : new Date(t * 1000).toLocaleDateString("es", { day: "numeric", month: "short" }) + " ") + new Date(t * 1000).toLocaleTimeString("es", { hour: "2-digit", minute: "2-digit", second: "2-digit" });
+  const msg = (m) => esc(m).replace(/\b[0-9a-f]{2}(:[0-9a-f]{2}){5}\b/gi, (x) => r.names[x.toLowerCase()] ? `<b title="${x}">${esc(r.names[x.toLowerCase()])}</b> <span class="meta">(${x})</span>` : x);
+  const sev = (n) => `<span class="chip ${n <= 3 ? "err" : n === 4 ? "warn" : ""}">${SEV[n]}</span>`;
+  const filt = $("#logAp").value || $("#logQ").value.trim() || $("#logLevel").value !== "7";
+  const empty = r.demo ? "La demostración no recibe registros." : filt ? "Ningún mensaje coincide con el filtro." : "Aún no ha llegado ningún mensaje.";
+  const html = r.rows.length ? "<thead><tr><th>Hora</th><th>AP</th><th>Nivel</th><th>Proceso</th><th>Mensaje</th></tr></thead><tbody>" + r.rows.map((x) =>
+    `<tr><td>${when(x.ts)}</td><td>${esc(r.names[x.mac] || x.mac)}</td><td>${sev(x.sev)}</td><td>${esc(x.proc)}</td><td>${msg(x.msg)}</td></tr>`).join("") + "</tbody>"
+    : `<tbody><tr><td style="text-align:center;padding:36px">${empty}</td></tr></tbody>`;
+  if (html !== logSig) { $("#logTable").innerHTML = html; logSig = html; }   // sin cambios no se toca: se puede seleccionar texto
+  $("#logMore").hidden = !r.more || logCount >= 2000;
+  $("#logNote").textContent = [r.error, r.forward ? `También se reenvían a ${r.forward}:${r.forward_port}` : "",
+    r.routine ? `${r.routine.toLocaleString("es")} mensajes rutinarios omitidos` : "", r.lost ? `${r.lost.toLocaleString("es")} descartados por exceso` : ""].filter(Boolean).join(" · ");
+  $("#logNote").title = "Se omiten las entradas por SSH del propio gestor y la búsqueda de controlador de los AP que no tienen. Cuenta desde que arrancó uapman.";
+}
+function drawLogAps(r) {
+  const box = $("#logAps"), off = r.aps.filter((a) => a.state === "stale");
+  box.innerHTML = r.demo ? "" : off.map((a) => `<div class="logsrc"><b>${esc(a.name)}</b><span class="grow meta">Envía sus registros a ${esc(a.to)}, una dirección que este equipo ya no tiene (ahora es ${esc(a.own_ip)})</span>
+    <button type="button" data-mac="${esc(a.mac)}">Corregir</button></div>`).join("");
+  box.onclick = async (e) => {
+    const b = e.target.closest("button"); if (!b || logBusy) return;
+    const a = r.aps.find((x) => x.mac === b.dataset.mac), ap = aps.find((x) => x.mac === a.mac && x.status === "ok");
+    if (!ap) return toast(`${a.name} no está en línea`);
+    if (saving) return toast("Espera a que termine el cambio en curso");
+    if (!confirm(`${a.name} enviará sus registros a uapman (${a.own_ip}:${r.port}).\n\nEl AP se reiniciará: alrededor de 1,5 minutos sin WiFi. ¿Continuar?`)) return;
+    logBusy = a.mac; b.disabled = true; b.dataset.label = b.textContent; b.innerHTML = '<span class="spin"></span>Guardando…';
+    try {
+      const x = await api("/api/ap/apply", { ip: ap.ip, changes: { syslog_ip: a.own_ip, syslog_port: String(r.port) } });
+      if (x.changed.length) await waitForAp({ ...ap, oldIp: ap.ip }, x.expect, b, x.changed.length);
+    } catch (err) { toast("No se pudo activar: " + err.message, 6000); }
+    logBusy = null; loadLogs();
+  };
+}
+$("#logFilters").onsubmit = (e) => { e.preventDefault(); loadLogs(); };
+$("#logAp").onchange = $("#logLevel").onchange = () => { logCount = LOG_PAGE; loadLogs(); };
+let logTyping; $("#logQ").oninput = () => { clearTimeout(logTyping); logTyping = setTimeout(() => { logCount = LOG_PAGE; loadLogs(); }, 300); };
+$("#logMore").onclick = () => { logCount = Math.min(2000, logCount + 300); loadLogs(); };
+
+// ---- Ajustes ----
+let setInfo = null;
+async function loadSettings() {
+  try {
+    setInfo = await api("/api/ajustes");
+    const box = $("#setFields"); box.replaceChildren();
+    const sections = [...new Set(setInfo.meta.map((m) => m.section))];
+    for (const sec of sections) {
+      const card = document.createElement("div"); card.className = "set-card";
+      const h3 = document.createElement("h3"); h3.textContent = sec; card.append(h3);
+      for (const m of setInfo.meta.filter((x) => x.section === sec)) {
+        const f = document.createElement("div"); f.className = "field";
+        const lab = document.createElement("label"); lab.htmlFor = "s-" + m.key; lab.textContent = m.label;
+        const row = document.createElement("div"); row.className = "inline";
+        const inp = document.createElement("input"); if (m.min === null) { inp.type = "text"; inp.placeholder = "No reenviar"; inp.style.maxWidth = "180px"; } else { inp.type = "number"; inp.step = 1; inp.required = true; inp.min = m.min; inp.max = m.max; } inp.id = "s-" + m.key;
+        inp.name = m.key; inp.value = setInfo.settings[m.key];
+        const u = document.createElement("span"); u.textContent = m.unit;
+        const d = document.createElement("span"); d.className = "def"; d.textContent = m.min === null ? "" : `(por defecto ${m.default}; de ${m.min} a ${m.max})`;
+        row.append(inp, u, d);
+        const hint = document.createElement("div"); hint.className = "hint"; hint.textContent = m.hint;
+        f.append(lab, row, hint); card.append(f);
+      }
+      box.append(card);
+    }
+  } catch (err) { toast("No se pudieron cargar los ajustes: " + err.message); }
+}
+$("#setForm").onsubmit = async (e) => {
+  e.preventDefault();
+  const settings = Object.fromEntries(setInfo.meta.map((m) => [m.key, m.min === null ? $("#s-" + m.key).value.trim() : +$("#s-" + m.key).value]));
+  try {
+    const r = await api("/api/ajustes", { settings });
+    for (const m of setInfo.meta) $("#s-" + m.key).value = r.settings[m.key];
+    setInfo.settings = r.settings; toast("Ajustes guardados");
+  } catch (err) { toast("No se pudo guardar: " + err.message, 6000); }
+};
+$("#setDefault").onclick = () => { if (setInfo) for (const m of setInfo.meta) $("#s-" + m.key).value = m.default; toast("Valores por defecto puestos: pulsa «Guardar» para aplicarlos"); };
+$("#rangeSeg").onclick = (e) => {
+  const b = e.target.closest("button"); if (!b) return;
+  document.querySelectorAll("#rangeSeg button").forEach((x) => x.classList.toggle("on", x === b));
+  statRange = +b.dataset.r; loadStats();
+};
+$("#apFilter").onchange = (e) => { statAp = e.target.value; renderStats(); renderNeighbors(); };
+let rsz; window.addEventListener("resize", () => { clearTimeout(rsz); rsz = setTimeout(() => { if (!$("#statsView").hidden) { renderStats(); renderNeighbors(); } }, 150); });
+if (location.hash === "#estadisticas") showTab("stats");
+else if (location.hash === "#registros") { showTab("log"); pollAlerts(); }
+else if (location.hash === "#ajustes") showTab("set");
+
+// Al entrar: mostrar los APs guardados y comprobar su estado.
+(async () => {
+  try {
+    const inv = await api("/api/inventory");
+    if (!inv.aps.length) return render();
+    aps = inv.aps; render();
+    $("#scanned").textContent = "Comprobando los APs guardados…";
+    planAps(0);
+  } catch (err) { toast("No se pudo cargar el inventario: " + err.message); render(); }
+})();
+</script>
+</body>
+</html>
