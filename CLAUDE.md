@@ -2,7 +2,7 @@
 
 This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
 
-uapman manages UniFi access points running Ubiquiti's stock firmware over SSH, without the UniFi controller. It is a Python standard-library HTTP server plus static HTML pages: no pip/npm dependencies, no build step. UI text, comments, error messages and docs are all in Spanish; keep it that way.
+uapman manages UniFi access points over SSH, without the UniFi controller: full management with Ubiquiti's stock firmware, read-only for now with OpenWrt. It is a Python standard-library HTTP server plus static HTML pages: no pip/npm dependencies, no build step. UI text, comments, error messages and docs are all in Spanish; keep it that way.
 
 ## Commands
 
@@ -29,8 +29,9 @@ There is no test suite or linter. Demo mode is the safe way to exercise the stat
 
 - `server.py`: the whole backend, divided by `# ---------- section ----------` comments.
 - `index.html`: the whole frontend (CSS, markup and vanilla JS inline). `login.html` is served at `/` when there is no session.
+- `openwrt.py`: commands and parsers for APs running OpenWrt. It never connects by itself; `server.py` runs the commands.
 - `demo.py`: replaces the collector when `UAPMAN_DEMO=1`. It receives the `server` module as `S`, writes samples to the same SQLite schema and reuses `S.evaluate_alerts`, so changes to the stats tables or `LAST` must be mirrored in its `step`/`write`/`setup`.
-- New runtime files must be added to the `COPY` line in `Dockerfile`. Python runs with `-I`, so the script folder is not on `sys.path`; `demo.py` is loaded by path for that reason (`demo_mod`).
+- New runtime files must be added to the `COPY` line in `Dockerfile`. Python runs with `-I`, so the script folder is not on `sys.path`; sibling modules are loaded by path for that reason (`load_mod`).
 
 ### AP configuration flow
 
@@ -49,6 +50,14 @@ Constraints learned on real hardware:
 - The image is Debian bookworm, not Alpine, because OpenSSH 10 cannot connect to the APs' old dropbear.
 
 Adding an AP setting touches: `fields_adv` (or `fields_from_cfg`), `adv_changes` (or `ap_apply`), `FIELDS` and possibly `show_field` in `server.py`; and `FLD`, `VIEWS`, `checkDraft` and possibly `baseOf`/`saveDraft` in `index.html`. Fields validated together must be sent together: see the groups in `inv_apply_saved` and `saveDraft`.
+
+### OpenWrt APs
+
+- The firmware is detected on every connection: `owrt.either(openwrt_cmd, ubiquiti_cmd)` lets the AP pick the branch, and OpenWrt output starts with `@@openwrt`. The inventory records it as `platform` (missing = `ubnt`).
+- When an AP changes firmware, `inv_platform` sets the previous firmware's desired config aside in `other_firmware`, so it is never applied to the wrong one.
+- Every write path must call `only_ubnt` until OpenWrt writes are implemented.
+- An AP with several radios leaves `samples.cu` empty and stores channel usage per band in `rsamples`. CPU and channel usage are computed from counter differences between two readings, so the first one is empty.
+- WiFi keys read from `uci` must not reach the page.
 
 ### Identity, credentials and inventory
 

@@ -97,6 +97,7 @@
   .sumc { text-align: left; padding: 16px; border-radius: 10px; display: flex; flex-direction: column; }
   .sumc .st { display: flex; justify-content: space-between; align-items: center; font-weight: 600; margin-bottom: 8px; }
   .sumc dl { display: grid; grid-template-columns: 84px minmax(0, 1fr); gap: 4px 12px; margin: 0; font-size: 14px; }
+  .sumc.rd { border: 1px solid var(--line); background: var(--surface-1); } .sumc.rd dl { grid-template-columns: minmax(84px, 38%) minmax(0, 1fr); } .sumc.rd dt { overflow-wrap: anywhere; }
   .sumc dt { color: var(--muted); } .sumc dd { margin: 0; overflow-wrap: anywhere; }
   .logsrc { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 10px 14px; margin-bottom: 8px; font-size: 14px; }
   .logsrc .grow { flex: 1; min-width: 160px; }
@@ -457,6 +458,7 @@ function chip(ap) {
   if (ap.status === "offline") return '<span class="chip err">Sin conexión</span>';
   if (ap.status === "auth") return '<span class="chip warn">Credenciales</span>';
   if (ap.status === "error") return '<span class="chip err">Error</span>';
+  if (ap.platform === "openwrt") return '<span class="chip ok">OpenWrt</span>';
   const n = ap.inv ? ap.inv.drift.length : 0;
   if (n) return `<span class="chip warn">Difiere (${n})</span>`;
   if (ap.factory) return '<span class="chip warn">De fábrica</span>';
@@ -528,6 +530,7 @@ function mergeAps(list) {
   $("#scanned").textContent = `${list.length} AP(s) guardado(s), ${on} en línea`;
   renderGrid();
   if (!cur) return;
+  if (cur.platform === "openwrt" && cur.status === "ok") return renderPanel();   // no hay nada que se esté escribiendo
   const sec = $("#apSec"), busy = sec && (sec.contains(document.activeElement) || dirtyKeys(cur).length > 0);
   if (!sec || (cur.status !== "ok" && !busy)) {   // aviso de «sin conexión» o credenciales: solo si cambia algo
     if (cur.status !== was.status || cur.status === "offline") renderPanel();
@@ -566,7 +569,7 @@ function renderPanel() {
       <h2>${esc(ap.ip)}</h2>
       <div class="meta">${ap.status === "auth" ? "Introduce las credenciales SSH del AP." : esc(ap.error)}</div>
       <form id="credForm">
-        <div class="field"><label>Usuario SSH</label><input name="user" value="ubnt" autocomplete="off"></div>
+        <div class="field"><label>Usuario SSH</label><input name="user" value="${ap.platform === "openwrt" ? "root" : "ubnt"}" autocomplete="off"><div class="hint">En los AP con OpenWrt es «root».</div></div>
         <div class="field"><label>Contraseña SSH</label><input name="password" type="password" autocomplete="off"></div>
         <div class="actions"><button class="primary" type="submit">Conectar</button><button type="button" id="closeBtn">Cerrar</button></div>
       </form></div>`;
@@ -579,6 +582,7 @@ function renderPanel() {
     $("#closeBtn").onclick = () => select(null);
     return;
   }
+  if (ap.platform === "openwrt") return drawOwrt(p, ap);
   if (!SECS.some(([k]) => k === apSec)) apSec = "resumen";
   p.innerHTML = `
     <button type="button" class="back" id="closeBtn">← Puntos de acceso</button>
@@ -608,6 +612,29 @@ function renderPanel() {
     catch (err) { toast(err.message); }
   };
   drawHead(ap); drawDrift(ap); drawSec(ap);
+}
+// AP con OpenWrt: solo lectura por ahora
+function drawOwrt(p, ap) {
+  const dl = (rows) => `<dl>${rows.map(([k, x]) => `<dt>${k}</dt><dd>${x}</dd>`).join("")}</dl>`;
+  const box = (t, rows) => `<div class="sumc rd"><span class="st">${t}</span>${dl(rows)}</div>`;
+  const pw = (r) => r.txpower_cfg === "auto" ? (r.txpower != null ? `${r.txpower} dBm (automática)` : "Automática") : esc(r.txpower ?? r.txpower_cfg) + " dBm";
+  const ch = (r) => r.channel ? r.channel + (r.channel_cfg === "auto" ? " (automático)" : "") : r.channel_cfg === "auto" ? "Automático" : esc(r.channel_cfg);
+  const net = (n) => [esc(n.ssid || "(sin nombre)"), [n.enabled ? (n.up ? `${n.clients} cliente${n.clients === 1 ? "" : "s"}` : "no está emitiendo") : "apagada", n.security,
+    n.mode !== "ap" && "modo " + n.mode, n.hidden && "oculta", n.isolate && "clientes aislados", n.network && n.network !== "lan" && "red " + n.network].filter(Boolean).map(esc).join(" · ")];
+  p.innerHTML = `
+    <button type="button" class="back" id="closeBtn">← Puntos de acceso</button>
+    <div class="ap-head"><div id="apTitle"></div></div>
+    <div class="note">Este AP lleva OpenWrt. De momento uapman solo lo consulta: para cambiar algo, usa <a href="http://${esc(ap.ip)}/" target="_blank" rel="noopener noreferrer">su página (LuCI)</a>.</div>
+    <div class="sum">
+      ${ap.radios.map((r) => box(`WiFi ${esc(r.band_name)}`, [["Estado", r.enabled ? (r.up ? "Encendida" : "Activada, pero no emite") : "Apagada"], ["Canal", ch(r)],
+        ["Ancho", r.width ? esc(r.width) + " MHz" : "—"], ["Potencia", pw(r)], ...r.nets.map(net)])).join("")}
+      ${box("Sistema", [["Modelo", esc(ap.model)], ["Firmware", esc(ap.firmware)], ["País", esc(ap.country_name)], ["IP", esc(ap.ip)], ["MAC", esc(ap.mac)]])}
+    </div>
+    <div class="ap-acts" style="margin-top:16px"><a href="/api/ap/backup?ip=${encodeURIComponent(ap.ip)}" download class="btn" title="Lleva las contraseñas de la WiFi">Descargar copia de la configuración</a>
+      <button type="button" class="danger" id="forgetBtn">Olvidar este AP</button></div>`;
+  drawHead(ap);
+  $("#closeBtn").onclick = () => select(null);
+  $("#forgetBtn").onclick = () => forget(ap);
 }
 function drawHead(ap) {
   $("#apTitle").innerHTML = `<h2>${esc(title(ap))} ${chip(ap)}</h2>
@@ -1204,14 +1231,19 @@ function renderStats() {
     axisFmt: ta.axisFmt,
     tipExtra: (p) => p[2] != null ? `  ↓ ${fmtMbps(p[2])} · ↑ ${fmtMbps(p[3])}` : "" });
   lineChart($("#chCu"), { title: "Uso del canal", sub: `% del tiempo que el canal está ocupado (por cualquier red), por AP${span}`,
-    series: aps.map((a) => ({ name: nameOf(a), color: color(a.mac), pts: (hist.series[a.mac] || []).map((p) => [p[0], p[5]]) })),
+    series: aps.flatMap((a) => {   // con dos radios, una línea por banda (la segunda, más clara)
+      const b = Object.entries(hist.bands?.[a.mac] || {});
+      const own = { name: nameOf(a), color: color(a.mac), pts: (hist.series[a.mac] || []).map((p) => [p[0], p[5]]) };
+      return b.length ? [...(own.pts.some((p) => p[1] != null) ? [own] : []),
+        ...b.map(([band, pts], i) => ({ name: `${nameOf(a)} · ${band}`, color: i ? `color-mix(in srgb, ${color(a.mac)} 55%, var(--surface-1))` : color(a.mac), pts }))] : [own];
+    }),
     fmt: (v) => fmtN(v, 0) + " %", axisFmt: (v) => fmtN(v, 0), ticks: [0, 25, 50, 75, 100], ref: { v: cur.settings?.busy_channel_pct ?? 60, label: "muy ocupado" } });
   const th = (cols) => "<tr>" + cols.map(([t, n]) => `<th class="${n ? "num" : ""}">${esc(t)}</th>`).join("") + "</tr>";
   $("#apTable").innerHTML = th([["Punto de acceso"], ["Estado"], ["Canal", 1], ["Clientes", 1], ["Señal media", 1], ["Uso del canal", 1], ["CPU", 1], ["Memoria", 1], ["Satisfacción", 1], ["Bajada", 1], ["Subida", 1], ["Encendido", 1]]) +
     aps.map((a) => `<tr><td${dv(nameOf(a))}><span class="key" style="background:${color(a.mac)}"></span>${esc(nameOf(a))}<span class="l2 ind">${esc(a.ip || "")}</span></td>
       <td${dv(a.online ? 1 : 0)}><span class="st">${statusIcon(a.online ? "good" : "critical")}${a.online ? "En línea" : "Sin conexión"}</span></td>
-      <td class="num"${dv(a.channel)}>${a.channel ?? "—"}</td><td class="num"${dv(a.num_sta)}>${a.num_sta ?? "—"}</td><td class="num"${dv(a.sig)}>${a.sig != null ? a.sig + " dBm" : "—"}</td>
-      <td class="num"${dv(a.cu)}>${a.cu != null ? a.cu + " %" : "—"}</td><td class="num"${dv(a.cpu)}>${a.cpu != null ? fmtN(a.cpu, 0) + " %" : "—"}</td><td class="num"${dv(a.mem)}>${a.mem != null ? fmtN(a.mem, 0) + " %" : "—"}</td>
+      <td class="num"${dv(a.channel)}>${a.radios?.length ? a.radios.map((r) => r.channel ?? "—").join(" · ") : a.channel ?? "—"}</td><td class="num"${dv(a.num_sta)}>${a.num_sta ?? "—"}</td><td class="num"${dv(a.sig)}>${a.sig != null ? a.sig + " dBm" : "—"}</td>
+      <td class="num"${dv(a.radios?.length ? Math.max(...a.radios.map((r) => r.cu ?? -1)) : a.cu)}>${a.radios?.length ? a.radios.map((r) => r.cu != null ? r.cu + " %" : "—").join(" · ") : a.cu != null ? a.cu + " %" : "—"}</td><td class="num"${dv(a.cpu)}>${a.cpu != null ? fmtN(a.cpu, 0) + " %" : "—"}</td><td class="num"${dv(a.mem)}>${a.mem != null ? fmtN(a.mem, 0) + " %" : "—"}</td>
       <td class="num"${dv(a.sat)}>${a.sat != null ? a.sat + " %" : "—"}</td><td class="num"${dv(a.down_mbps)}>${fmtMbps(a.down_mbps)}</td><td class="num"${dv(a.up_mbps)}>${fmtMbps(a.up_mbps)}</td><td class="num"${dv(a.uptime)}>${dur(a.uptime)}</td></tr>`).join("");
   sortable($("#apTable"));
   const apName = Object.fromEntries(cur.aps.map((a) => [a.mac, nameOf(a)]));
@@ -1220,7 +1252,7 @@ function renderStats() {
   $("#clientCount").textContent = `(${cl.length} conectados${gone.length ? `, ${gone.length} desconectados en el periodo` : ""})`;
   $("#clientTable").innerHTML = th([["Cliente"], ["IP"], ["Punto de acceso"], ["Señal"], ["Velocidad ↓/↑", 1], ["Descargado", 1], ["Subido", 1], ["Conectado", 1], ["Satisfacción", 1]]) +
     (cl.length ? cl.map((c) => `<tr data-mac="${esc(c.mac)}" tabindex="0"><td${dv(cliSortName(c))}>${cliName(c)}</td><td${dv(ipKey(c.ip))}>${esc(c.ip || "—")}</td>
-      <td${dv(c.ap_name)}><span class="key" style="background:${color(c.ap_mac)}"></span>${esc(c.ap_name)}</td><td${dv(c.signal)}>${signalStatus(c.signal)}</td>
+      <td${dv(c.ap_name)}><span class="key" style="background:${color(c.ap_mac)}"></span>${esc(c.ap_name)}${c.band ? `<span class="l2 ind">${esc(c.band)} · ${esc(c.essid)}</span>` : ""}</td><td${dv(c.signal)}>${signalStatus(c.signal)}</td>
       <td class="num"${dv(c.tx_rate)}>${c.tx_rate != null ? fmtN(c.tx_rate / 1000, 0) : "—"} / ${c.rx_rate != null ? fmtN(c.rx_rate / 1000, 0) : "—"} Mbps</td>
       <td class="num"${dv(c.tx_bytes)}>${fmtBytes(c.tx_bytes)}</td><td class="num"${dv(c.rx_bytes)}>${fmtBytes(c.rx_bytes)}</td><td class="num"${dv(c.uptime)}>${dur(c.uptime)}</td>
       <td class="num"${dv(c.satisfaction != null && c.satisfaction >= 0 ? c.satisfaction : null)}>${c.satisfaction != null && c.satisfaction >= 0 ? c.satisfaction + " %" : "—"}</td></tr>`).join("")
@@ -1635,6 +1667,9 @@ function renderNeighbors() {
         <td${dv(x.security || "abierta")}>${secLabel(x.security)}</td></tr>`).join("");
     sortable(tb, "vecinos");   // el mismo orden para las tablas de todos los AP
     const w = document.createElement("div"); w.className = "tablewrap"; w.append(tb); det.append(w); fig.append(det);
+  }
+  if (neighData.without?.length) {
+    const n = document.createElement("p"); n.className = "hint"; n.textContent = `Aún no se puede escanear desde los AP con OpenWrt: ${neighData.without.join(", ")}.`; box.append(n);
   }
   draws.forEach((d) => d());
 }

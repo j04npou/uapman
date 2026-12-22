@@ -45,15 +45,23 @@ DEMO = os.environ.get("UAPMAN_DEMO") == "1"
 DEMO_MSG = "En la demostración los AP son simulados: esta acción no está disponible."
 
 
-def demo_mod():
-    """demo.py, cargado por su ruta (con python -I la carpeta del script no está en sys.path)."""
-    if "demo" not in sys.modules:
+def load_mod(name):
+    """Un módulo de esta carpeta, cargado por su ruta (con python -I la carpeta del script no está en sys.path)."""
+    if name not in sys.modules:
         import importlib.util
-        spec = importlib.util.spec_from_file_location("demo", os.path.join(os.path.dirname(os.path.abspath(__file__)), "demo.py"))
+        spec = importlib.util.spec_from_file_location(name, os.path.join(BASE, name + ".py"))
         mod = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(mod)
-        sys.modules["demo"] = mod
-    return sys.modules["demo"]
+        sys.modules[name] = mod
+    return sys.modules[name]
+
+
+def demo_mod():
+    return load_mod("demo")
+
+
+owrt = load_mod("openwrt")   # los AP con OpenWrt: qué se les pide y cómo se interpreta
+OWRT_MSG = "Este AP lleva OpenWrt: de momento uapman solo puede consultarlo, no cambiarlo."
 DEFAULT_CREDS = ("ubnt", "ubnt")
 CREDS = {}  # ip -> (usuario, contraseña) introducidas a mano en esta sesión (tienen prioridad)
 INV_DIR = os.path.join(STATE, "aps")  # inventario: un JSON por AP, nombre = MAC
@@ -202,9 +210,15 @@ INFO_CMD = ("cat /usr/lib/version; echo @@; cat /etc/board.info; echo @@; "
 
 
 def ap_info(ip):
-    rc, out, err = ssh(ip, INFO_CMD)
+    rc, out, err = ssh(ip, owrt.either(owrt.INFO_CMD, INFO_CMD))
     if rc != 0:
         raise APError(err.strip() or "no se pudo leer la configuración (¿es un AP UniFi?)")
+    if owrt.is_openwrt(out):
+        info = owrt.summarize(ip, creds_for(ip)[0], out)
+        if not info["mac"]:
+            raise APError("no se pudo identificar el AP")
+        inv_seen_owrt(ip, info)
+        return info
     info = summarize(ip, out)
     if info["mac"]:
         parts = out.split("@@\n")
@@ -690,6 +704,42 @@ def drift(e, cfg_text, mgmt_text=""):
     return {"drift": diffs, "other": other, "updated": e.get("updated")}
 
 
+def inv_platform(e, now):
+    """El mismo AP puede cambiar de firmware. La configuración guardada solo vale para el suyo: se aparta la del
+    anterior (no se borra) y se recupera la que hubiera de este."""
+    was = e.get("platform", "ubnt")
+    if was == now:
+        return
+    keep = {k: e.pop(k) for k in ("desired", "system_cfg", "updated") if k in e}
+    other = e.setdefault("other_firmware", {})
+    if keep:
+        other[was] = keep
+    e.update(other.pop(now, {}))
+    if not other:
+        del e["other_firmware"]
+    e["platform"] = now
+
+
+def inv_seen_owrt(ip, info):
+    """Como inv_seen, para un AP con OpenWrt: de momento no hay configuración guardada con la que comparar."""
+    mac = info["mac"]
+    IP_MAC[ip] = mac
+    user, pw = creds_for(ip)
+    with INV_LOCK:
+        e = inv_load(mac) or {"mac": mac, "added": now_iso()}
+        inv_platform(e, "openwrt")
+        e.update(last_ip=ip, model=info["model"], board=info["board"], firmware=info["firmware"],
+                 hostname=info["hostname"], last_seen=now_iso(), user=user, password=pw)
+        inv_save(e)
+
+
+def only_ubnt(ip="", mac=""):
+    """Antes de cualquier cambio: con OpenWrt todavía no se puede."""
+    e = inv_load(mac or IP_MAC.get(ip, ""))
+    if e and e.get("platform") == "openwrt":
+        raise APError(OWRT_MSG)
+
+
 def inv_seen(ip, info, cfg_text, mgmt_text=""):
     """Un AP leído con éxito: se guarda o actualiza en el inventario. Si es nuevo, su
     configuración activa pasa a ser la guardada."""
@@ -698,6 +748,7 @@ def inv_seen(ip, info, cfg_text, mgmt_text=""):
     user, pw = creds_for(ip)
     with INV_LOCK:
         e = inv_load(mac) or {"mac": mac, "added": now_iso()}
+        inv_platform(e, "ubnt")
         e.update(last_ip=ip, model=info["model"], board=info["board"], firmware=info["firmware"],
                  hostname=info["hostname"], last_seen=now_iso(), user=user, password=pw)
         if "desired" not in e:
@@ -715,7 +766,7 @@ def inv_public(e, **extra):
     """Lo que se envía a la página: nunca la contraseña SSH ni el system.cfg."""
     return {"ip": e.get("last_ip", ""), "mac": e["mac"], "hostname": e.get("hostname", ""),
             "model": e.get("model", ""), "board": e.get("board", ""), "firmware": e.get("firmware", ""),
-            "last_seen": e.get("last_seen"), "saved": True, **extra}
+            "last_seen": e.get("last_seen"), "platform": e.get("platform", "ubnt"), "saved": True, **extra}
 
 
 def neigh_map():
@@ -1406,6 +1457,10 @@ def stats_db():
     db.execute("""CREATE TABLE IF NOT EXISTS csamples (ts INTEGER, mac TEXT, ap_mac TEXT, signal INTEGER,
                   tx_bytes INTEGER, rx_bytes INTEGER, uptime INTEGER, sat INTEGER)""")
     db.execute("CREATE INDEX IF NOT EXISTS csamples_mac_ts ON csamples (mac, ts)")
+    # AP con más de una radio (OpenWrt): el uso del canal de cada banda; en samples.cu solo va el de los de una
+    db.execute("""CREATE TABLE IF NOT EXISTS rsamples (ts INTEGER, mac TEXT, band TEXT, channel INTEGER, cu INTEGER,
+                  num_sta INTEGER)""")
+    db.execute("CREATE INDEX IF NOT EXISTS rsamples_mac_ts ON rsamples (mac, ts)")
     db.execute("""CREATE TABLE IF NOT EXISTS clients (mac TEXT PRIMARY KEY, hostname TEXT, ip TEXT,
                   first_seen INTEGER, last_seen INTEGER, ap_mac TEXT)""")
     # alertas y eventos: end NULL = alerta activa; start = end = suceso puntual (p. ej. reinicio)
@@ -1515,10 +1570,17 @@ def collect_once():
         if ip:
             IP_MAC[ip] = mac
             try:
-                rc, out, err = ssh(ip, "mca-dump", timeout=25)
-                if json.loads(out).get("mac", mac).lower() != mac:
-                    raise ValueError("en esa IP responde otro AP")
-                ap, clients = parse_dump(out)
+                rc, out, err = ssh(ip, owrt.either(owrt.STATS_CMD, "mca-dump"), timeout=25)
+                if owrt.is_openwrt(out):
+                    ap, clients = owrt.stats(out)
+                    if ap["mac"] != mac:
+                        raise ValueError("en esa IP responde otro AP")
+                    for c in clients:   # el AP no reparte las IP y puede no saberlas: las de la tabla ARP de este equipo
+                        c["ip"] = c["ip"] or next((i for i, m in neigh.items() if m == c["mac"]), "")
+                else:
+                    if json.loads(out).get("mac", mac).lower() != mac:
+                        raise ValueError("en esa IP responde otro AP")
+                    ap, clients = parse_dump(out)
                 ap.update(ip=ip)
                 LAST[mac] = {"ts": ts, "ap": ap, "clients": clients}
                 row = (ts, mac, 1, ap["num_sta"], ap["tx_bytes"], ap["rx_bytes"], ap["cpu"], ap["mem"],
@@ -1531,11 +1593,12 @@ def collect_once():
 
     with ThreadPoolExecutor(8) as pool:
         rows = list(pool.map(one, entries))
-    crows, known = [], []
+    crows, known, rrows = [], [], []
     for r in rows:
         last = LAST.get(r[1])
         if not r[2] or not last:
             continue
+        rrows += [(r[0], r[1], x["band"], x["channel"], x["cu"], x["num_sta"]) for x in last["ap"].get("radios", [])]
         for c in last["clients"]:
             if not c.get("mac"):
                 continue
@@ -1547,6 +1610,7 @@ def collect_once():
         with db:
             db.executemany("INSERT INTO samples VALUES (?,?,?,?,?,?,?,?,?,?,?,?)", rows)
             db.executemany("INSERT INTO csamples VALUES (?,?,?,?,?,?,?,?)", crows)
+            db.executemany("INSERT INTO rsamples VALUES (?,?,?,?,?,?)", rrows)
             db.executemany("""INSERT INTO clients VALUES (?,?,?,?,?,?) ON CONFLICT(mac) DO UPDATE SET
                               hostname = CASE WHEN excluded.hostname != '' THEN excluded.hostname ELSE hostname END,
                               ip = CASE WHEN excluded.ip != '' THEN excluded.ip ELSE ip END,
@@ -1554,6 +1618,7 @@ def collect_once():
             old = int(time.time()) - setting("keep_days") * 86400
             db.execute("DELETE FROM samples WHERE ts < ?", (old,))
             db.execute("DELETE FROM csamples WHERE ts < ?", (old,))
+            db.execute("DELETE FROM rsamples WHERE ts < ?", (old,))
             db.execute("DELETE FROM clients WHERE last_seen < ?", (old,))
             db.execute("DELETE FROM events WHERE end IS NOT NULL AND end < ?", (old,))
             evaluate_alerts(db, entries, int(time.time()))
@@ -1579,6 +1644,11 @@ def stats_history(rng):
         db = stats_db()
         rows = db.execute("SELECT ts, mac, up, num_sta, tx_bytes, rx_bytes, uptime, sat, cu FROM samples "
                           "WHERE ts >= ? ORDER BY mac, ts", (since - 2 * stats_every(),)).fetchall()
+        # uso del canal por banda: {mac: {banda: [[ts, %], …]}}, con los mismos intervalos que las demás series
+        bands = {}
+        for mac, band, k, cu in db.execute("SELECT mac, band, (ts - ?) / ? AS k, AVG(cu) FROM rsamples WHERE ts >= ? "
+                                           "GROUP BY mac, band, k ORDER BY mac, band, k", (since, bucket, since)):
+            bands.setdefault(mac, {}).setdefault(band, []).append([since + k * bucket + bucket // 2, cu])
         db.close()
     per = {}
     prev = {}
@@ -1604,7 +1674,7 @@ def stats_history(rng):
                 return round(sum(xs) / len(xs), 3) if xs else None
             pts.append([since + k * bucket + bucket // 2, avg(1), avg(2), avg(3), avg(4), avg(5)])
         out[mac] = pts
-    return {"range": rng, "bucket": bucket, "now": now, "series": out}
+    return {"range": rng, "bucket": bucket, "now": now, "series": out, "bands": bands}
 
 
 # Umbrales de las alertas: en los ajustes. Cada uno tiene un margen para cerrarse (que no se enciendan y
@@ -1662,6 +1732,12 @@ def evaluate_alerts(db, entries, now):
                 key = f"{kind}:{mac}"
                 if avg >= hi or (key in open_ and avg >= ok):
                     active[key] = (kind, "warning", mac, f"{name}: {text} (hasta {avg:.0f} % de media en 15 min)", now, None, avg)
+        for band, avg, n in db.execute("SELECT band, AVG(cu), COUNT(cu) FROM rsamples WHERE mac = ? AND ts >= ? GROUP BY band",
+                                       (mac, now - 15 * 60)).fetchall():
+            key = f"busy_channel:{mac}:{band}"
+            if n >= need_recent and (avg >= BUSY_CHANNEL or (key in open_ and avg >= BUSY_CHANNEL_OK)):
+                active[key] = ("busy_channel", "warning", mac,
+                               f"{name}: canal muy ocupado en {band} (hasta {avg:.0f} % de media en 15 min)", now, None, avg)
     # Clientes con señal débil, por cliente y AP: solo cuenta la señal en el AP al que está conectado
     # ahora (el de su última muestra), desde que llegó a él. Si cambia de AP, la alerta del antiguo se cierra y, si en el
     # nuevo sigue débil, se abre otra con el AP nuevo sin esperar a reunir 10 minutos de muestras.
@@ -1852,7 +1928,9 @@ def neighbors_for(e):
 
 
 def stats_neighbors():
-    return {"aps": [neighbors_for(e) for e in inv_all()]}
+    entries = inv_all()   # con OpenWrt aún no hay escaneo
+    return {"aps": [neighbors_for(e) for e in entries if e.get("platform") != "openwrt"],
+            "without": [ap_label(e) for e in entries if e.get("platform") == "openwrt"]}
 
 
 def run_scan(mac):
@@ -1860,6 +1938,7 @@ def run_scan(mac):
     e = inv_load(mac)
     if not e:
         raise APError("ese AP no está en el inventario")
+    only_ubnt(mac=mac)
     last = LAST.get(mac)
     ip = last["ap"]["ip"] if last else None
     if not ip:
@@ -1916,6 +1995,7 @@ def stats_current():
         if last:
             row.update({k: last["ap"][k] for k in ("ip", "num_sta", "cpu", "mem", "sat", "cu", "sig", "noise",
                                                    "channel", "tx_power", "uptime", "essids")})
+            row["radios"] = last["ap"].get("radios", [])
             row.update(down_mbps=rate[2] if rate else None, up_mbps=rate[3] if rate else None, ts=last["ts"])
         aps.append(row)
     clients = []
@@ -1930,7 +2010,10 @@ def stats_current():
                           "ORDER BY last_seen DESC", (int(time.time()) - 30 * 86400,)).fetchall()   # el periodo más largo que ofrece la página
         aliases = {m: (a or "", n or "") for m, a, n in db.execute("SELECT mac, alias, note FROM aliases")}
         db.close()
-    for c in clients:
+    seen = {m: (h, ip) for m, h, ip, *_ in gone}
+    for c in clients:   # con OpenWrt el AP puede no saber el nombre o la IP: valen los últimos conocidos
+        host, ip = seen.get(c["mac"], ("", ""))
+        c["hostname"], c["ip"] = c.get("hostname") or host, c.get("ip") or ip
         c["alias"], c["note"] = aliases.get(c["mac"], ("", ""))
     names = {a["mac"]: a["name"] for a in aps}
     recent = [{"mac": m, "hostname": h, "ip": ip, "last_seen": ls, "ap_mac": ap, "ap_name": names.get(ap, ap),
@@ -2200,7 +2283,7 @@ class Handler(BaseHTTPRequestHandler):
                 self.send_json(ap_info(self.ip_param(q.get("ip"))))
             elif url.path == "/api/ap/backup":
                 ip = self.ip_param(q.get("ip"))
-                rc, cfg, err = ssh(ip, "cat /tmp/system.cfg")
+                rc, cfg, err = ssh(ip, owrt.either(owrt.BACKUP_CMD, "cat /tmp/system.cfg"))
                 body = cfg.encode()
                 self.send_response(200)
                 self.send_header("Content-Type", "text/plain; charset=utf-8")
@@ -2264,6 +2347,8 @@ class Handler(BaseHTTPRequestHandler):
                                  "/api/ap/creds", "/api/ap/apply", "/api/ap/verify", "/api/ap/action"):
                 raise APError(DEMO_MSG)
             ip = self.ip_param(data.get("ip"))
+            if path in ("/api/inventory/adopt", "/api/inventory/apply-saved", "/api/ap/apply", "/api/ap/verify", "/api/ap/action"):
+                only_ubnt(ip)
             if path == "/api/inventory/adopt":
                 return self.send_json(inv_adopt(ip))
             if path == "/api/inventory/apply-saved":
