@@ -305,9 +305,31 @@ def ratio(key, part, total):
     return round(min(100.0, 100 * (part - old[0]) / (total - old[1])), 1)
 
 
+def quality(key, signal, tx):
+    """Satisfacción estimada de un cliente, de 0 a 100. OpenWrt no la calcula y la fórmula de Ubiquiti no es pública: aquí sale
+    de la señal, y baja si el AP tiene que repetir muchos envíos o los pierde. Repeticiones y pérdidas, desde la lectura anterior."""
+    if signal is None:
+        return None
+    clamp = lambda x: max(0.0, min(1.0, x))
+    now = tuple(integer(tx.get(k)) for k in ("packets", "retries", "failed"))
+    old, bad = _prev.get(key), 1.0
+    if None not in now:
+        sent, again, lost = (a - b for a, b in zip(now, old[0])) if old else (0, 0, 0)
+        if min(sent, again, lost) < 0:   # se ha vuelto a conectar: los contadores han empezado de cero
+            old, sent = None, 0
+        if sent >= 30:   # con menos, un par de repeticiones pesarían demasiado
+            bad = (1 - 0.4 * clamp((again / (sent + again) - 0.15) / 0.45)) * (1 - 0.6 * clamp(lost / sent / 0.05))
+            _prev[key] = (now, bad)
+        elif old:   # casi sin tráfico: vale lo último que se midió, y se siguen acumulando envíos
+            bad = old[1]
+        else:
+            _prev[key] = (now, 1.0)
+    return round((100 - 80 * clamp((-65 - signal) / 25)) * bad)   # buena hasta −65 dBm; casi inservible a −90
+
+
 def stats(out):
     """Como parse_dump() con los AP de Ubiquiti: (ap, clientes). Con más de una radio, «cu» queda vacío y el uso del
-    canal va en ap["radios"], porque cada banda tiene el suyo. OpenWrt no calcula la satisfacción."""
+    canal va en ap["radios"], porque cada banda tiene el suyo. La satisfacción es una estimación: ver quality()."""
     b, ap, info = read(out)
     mac, clients, tx, rx = ap["mac"], [], 0, 0
     hints = {m.lower(): h for m, h in js(b.get("hosts")).items() if isinstance(h, dict)}
@@ -337,17 +359,19 @@ def stats(out):
                     "essid": n["ssid"], "band": r["band_name"], "signal": integer(c.get("signal")), "noise": integer(c.get("noise")),
                     "tx_rate": first(ctx.get("rate")), "rx_rate": first(crx.get("rate")),  # kbit/s
                     "tx_bytes": first(xb.get("tx"), ctx.get("bytes")), "rx_bytes": first(xb.get("rx"), crx.get("bytes")),
-                    "uptime": integer(c.get("connected_time")), "satisfaction": None})
+                    "uptime": integer(c.get("connected_time")),
+                    "satisfaction": quality((mac, r["name"], cm), integer(c.get("signal")), ctx)})
     cpu = [int(x) for x in b.get("cpu", "").split()[1:9] if x.isdigit()]   # user nice system idle iowait irq softirq steal
     mem = info.get("memory") or {}
     total, free = mem.get("total"), mem.get("available", mem.get("free"))
     sigs = [c["signal"] for c in clients if c["signal"] is not None]
+    sats = [c["satisfaction"] for c in clients if c["satisfaction"] is not None]
     on = [r for r in ap["radios"] if r["up"]]
     one = len(ap["radios"]) == 1
     return {"num_sta": len(clients), "tx_bytes": tx, "rx_bytes": rx,
             "cpu": ratio((mac, "cpu"), sum(cpu) - cpu[3] - cpu[4], sum(cpu)) if len(cpu) >= 5 else None,
             "mem": round(100 * (total - free) / total, 1) if total and free is not None else None,
-            "uptime": ap["uptime"], "sat": None, "cu": round(on[0]["cu"]) if one and on and on[0]["cu"] is not None else None,
+            "uptime": ap["uptime"], "sat": round(sum(sats) / len(sats)) if sats else None, "cu": round(on[0]["cu"]) if one and on and on[0]["cu"] is not None else None,
             "noise": on[0]["noise"] if on else None, "sig": round(sum(sigs) / len(sigs)) if sigs else None,
             "channel": on[0]["channel"] if on else None, "tx_power": on[0]["txpower"] if on else None,
             "essids": sorted({n["ssid"] for r in on for n in r["nets"] if n["up"]}), "hostname": ap["hostname"],

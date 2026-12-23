@@ -20,8 +20,9 @@ Va por HTTP sin cifrar: está bien en casa, pero no lo expongas a Internet sin H
 
 ## AP con OpenWrt
 Además de los AP con el firmware de Ubiquiti, uapman gestiona los que llevan OpenWrt, en las mismas pantallas y con las mismas
-funciones. Diferencias: maneja las dos bandas, la red de invitados reparte sus propias direcciones (no se combina con VLAN) y no
-hay índice de satisfacción. Los cambios se aplican sin reiniciar y, si uapman no puede comprobarlos, el AP vuelve solo a lo
+funciones. Diferencias: maneja las dos bandas, la red de invitados reparte sus propias direcciones (no se combina con VLAN), la
+satisfacción es una estimación de uapman (señal, reenvíos y pérdidas) y el AP no sabe el nombre de los clientes: se les pregunta
+por mDNS y, si no contestan, sale el fabricante o «MAC privada». Con un alias quedan identificados. Los cambios se aplican sin reiniciar y, si uapman no puede comprobarlos, el AP vuelve solo a lo
 anterior a los 2 minutos: no cierres la página mientras se comprueban.
 Al buscarlos aparecen como «Credenciales»: el usuario es `root` y la contraseña, la del AP.
 

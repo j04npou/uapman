@@ -1672,6 +1672,80 @@ def stats_db():
     return db
 
 
+# ---------- nombre de los clientes ----------
+# Un AP de Ubiquiti copia el nombre de la petición DHCP de cada equipo; uno con OpenWrt no puede. A los que no lo tienen se les
+# pregunta por mDNS (lo saben ordenadores, impresoras, teles…), y si no contestan se enseña el fabricante.
+MDNS_EVERY = 1800
+_asked, _makers = {}, {}
+
+
+def maker(mac):
+    """Fabricante según los tres primeros bytes de la MAC (la lista de nmap); vacío si no consta o la MAC es aleatoria."""
+    if not _makers:
+        _makers[""] = ""
+        try:
+            with open("/usr/share/nmap/nmap-mac-prefixes", encoding="utf-8", errors="replace") as f:
+                _makers.update(x.rstrip("\n").split(" ", 1) for x in f if re.match(r"[0-9A-F]{6} ", x))
+        except OSError:
+            pass
+    return "" if int(mac[:2], 16) & 2 else _makers.get(mac.replace(":", "")[:6].upper(), "")
+
+
+def dns_name(d, i):
+    """(nombre, posición siguiente) de un nombre DNS dentro del paquete d."""
+    parts, after = [], None
+    for _ in range(64):   # el paquete viene de la red: los saltos podrían formar un bucle
+        n = d[i]
+        if n >= 192:
+            after = after or i + 2
+            i = (n & 63) << 8 | d[i + 1]
+        elif n:
+            parts.append(d[i + 1:i + 1 + n].decode("utf-8", "replace"))
+            i += 1 + n
+        else:
+            return ".".join(parts), after or i + 1
+    raise ValueError("nombre DNS no válido")
+
+
+def mdns_name(ip):
+    """Nombre que da un equipo de la red a la pregunta «¿quién es esta IP?», o vacío."""
+    labels = ip.split(".")[::-1] + ["in-addr", "arpa"]
+    ask = b"\0\7\0\0\0\1\0\0\0\0\0\0" + b"".join(bytes([len(x)]) + x.encode() for x in labels) + b"\0\0\x0c\0\1"
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+        s.settimeout(1.5)
+        try:
+            s.connect((ip, 5353))   # así solo se acepta la respuesta de ese equipo
+            s.send(ask)
+            d = s.recv(4096)
+            i = 12
+            for _ in range(int.from_bytes(d[4:6], "big")):
+                i = dns_name(d, i)[1] + 4
+            for _ in range(int.from_bytes(d[6:8], "big")):
+                i = dns_name(d, i)[1]
+                if d[i:i + 2] == b"\0\x0c":
+                    name = dns_name(d, i + 10)[0].removesuffix(".local")
+                    return "".join(c for c in name if c.isprintable())[:63]
+                i += 10 + int.from_bytes(d[i + 8:i + 10], "big")
+        except (OSError, IndexError, ValueError):
+            pass
+    return ""
+
+
+def name_clients(clients):
+    """Completa los nombres que faltan. A cada equipo se le pregunta como mucho cada media hora."""
+    now = time.time()
+    with STATS_LOCK:
+        db = stats_db()
+        known = {m for (m,) in db.execute("SELECT mac FROM clients WHERE hostname != ''")}
+        db.close()
+    todo = [c for c in clients if not c.get("hostname") and c.get("ip") and c["mac"] not in known and now - _asked.get(c["mac"], 0) > MDNS_EVERY]
+    if todo:
+        _asked.update({c["mac"]: now for c in todo})
+        with ThreadPoolExecutor(8) as pool:
+            for c, name in zip(todo, pool.map(lambda c: mdns_name(c["ip"]), todo)):
+                c["hostname"] = name
+
+
 def num(x, kind=float):
     try:
         return kind(x)
@@ -1775,6 +1849,7 @@ def collect_once():
                         raise ValueError("en esa IP responde otro AP")
                     for c in clients:   # el AP no reparte las IP y puede no saberlas: las de la tabla ARP de este equipo
                         c["ip"] = c["ip"] or next((i for i, m in neigh.items() if m == c["mac"]), "")
+                    name_clients(clients)
                 else:
                     if json.loads(out).get("mac", mac).lower() != mac:
                         raise ValueError("en esa IP responde otro AP")
@@ -1840,7 +1915,7 @@ def stats_history(rng):
     bucket = max(stats_every(), rng // 240)
     with STATS_LOCK:
         db = stats_db()
-        rows = db.execute("SELECT ts, mac, up, num_sta, tx_bytes, rx_bytes, uptime, sat, cu FROM samples "
+        rows = db.execute("SELECT ts, mac, up, num_sta, tx_bytes, rx_bytes, uptime, sat, cu, cpu, mem FROM samples "
                           "WHERE ts >= ? ORDER BY mac, ts", (since - 2 * stats_every(),)).fetchall()
         # uso del canal por banda: {mac: {banda: [[ts, %], …]}}, con los mismos intervalos que las demás series
         bands = {}
@@ -1850,7 +1925,7 @@ def stats_history(rng):
         db.close()
     per = {}
     prev = {}
-    for ts, mac, up, n, tx, rx, upt, sat, cu in rows:
+    for ts, mac, up, n, tx, rx, upt, sat, cu, cpu, mem in rows:
         p = prev.get(mac)
         down = upl = None
         if up and p and p[2] and tx is not None and p[3] is not None and upt and p[5] and upt > p[5]:
@@ -1861,7 +1936,7 @@ def stats_history(rng):
         if ts < since:
             continue
         b = per.setdefault(mac, {}).setdefault((ts - since) // bucket, [])
-        b.append((ts, n if up else None, down, upl, sat if up else None, cu if up else None))
+        b.append((ts, n if up else None, down, upl, *(x if up else None for x in (sat, cu, cpu, mem))))
     out = {}
     for mac, buckets in per.items():
         pts = []
@@ -1870,7 +1945,7 @@ def stats_history(rng):
             def avg(i):
                 xs = [v[i] for v in vals if v[i] is not None]
                 return round(sum(xs) / len(xs), 3) if xs else None
-            pts.append([since + k * bucket + bucket // 2, avg(1), avg(2), avg(3), avg(4), avg(5)])
+            pts.append([since + k * bucket + bucket // 2, *(avg(i) for i in range(1, 8))])
         out[mac] = pts
     return {"range": rng, "bucket": bucket, "now": now, "series": out, "bands": bands}
 
@@ -2051,7 +2126,7 @@ def client_history(cmac, rng):
         aps = [v[3] for v in vals]
         pts.append([since + k * bucket + bucket // 2, avg(0), avg(1), avg(2), max(set(aps), key=aps.count)])
     segments, roams = connection_timeline(rows, since)
-    return {"mac": cmac, "hostname": info[0], "ip": info[1], "first_seen": info[2], "last_seen": info[3],
+    return {"mac": cmac, "maker": maker(cmac), "hostname": info[0], "ip": info[1], "first_seen": info[2], "last_seen": info[3],
             "ap_mac": info[4], "alias": al[0] or "", "note": al[1] or "", "range": rng, "bucket": bucket, "now": now,
             "points": pts, "segments": segments, "roams": roams, "gap": disconnect_gap()}
 
@@ -2227,7 +2302,7 @@ def stats_current():
         last = LAST.get(mac)
         pts = [p for p in hist.get(mac, []) if p[2] is not None]
         rate = pts[-1] if pts else None
-        row = {"mac": mac, "name": e.get("hostname", ""), "model": e.get("model", ""), "online": bool(last)}
+        row = {"mac": mac, "name": e.get("hostname", ""), "model": e.get("model", ""), "platform": e.get("platform", "ubnt"), "online": bool(last)}
         if last:
             row.update({k: last["ap"][k] for k in ("ip", "num_sta", "cpu", "mem", "sat", "cu", "sig", "noise",
                                                    "channel", "tx_power", "uptime", "essids")})
@@ -2251,8 +2326,9 @@ def stats_current():
         host, ip = seen.get(c["mac"], ("", ""))
         c["hostname"], c["ip"] = c.get("hostname") or host, c.get("ip") or ip
         c["alias"], c["note"] = aliases.get(c["mac"], ("", ""))
+        c["maker"] = maker(c["mac"])
     names = {a["mac"]: a["name"] for a in aps}
-    recent = [{"mac": m, "hostname": h, "ip": ip, "last_seen": ls, "ap_mac": ap, "ap_name": names.get(ap, ap),
+    recent = [{"mac": m, "maker": maker(m), "hostname": h, "ip": ip, "last_seen": ls, "ap_mac": ap, "ap_name": names.get(ap, ap),
                "alias": aliases.get(m, ("", ""))[0], "note": aliases.get(m, ("", ""))[1]}
               for m, h, ip, ls, ap in gone if m not in online]
     return {"aps": aps, "clients": clients, "recent_clients": recent, "every": stats_every(), "settings": load_settings(),

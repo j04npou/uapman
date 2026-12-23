@@ -369,6 +369,9 @@
       <figure class="chart" id="chClients"></figure>
       <figure class="chart" id="chTraffic"></figure>
       <figure class="chart" id="chCu"></figure>
+      <figure class="chart" id="chCpu"></figure>
+      <figure class="chart" id="chMem"></figure>
+      <figure class="chart" id="chSat"></figure>
     </div>
     <h2 class="sec">Puntos de acceso</h2>
     <div class="tablewrap"><table class="data" id="apTable"></table></div>
@@ -1247,7 +1250,7 @@ function renderStats() {
     ["APs en línea", `${on.length} de ${aps.length}`, on.length < aps.length ? `${aps.length - on.length} sin conexión` : "todos responden"],
     ["Clientes conectados", fmtN(sum("num_sta"), 0), on.length ? `en ${on.length} AP` : ""],
     ["Tráfico WiFi ahora", fmtMbps(sum("down_mbps") + sum("up_mbps")), `↓ ${fmtMbps(sum("down_mbps"))} · ↑ ${fmtMbps(sum("up_mbps"))}`],
-    ["Satisfacción media", sats.length ? fmtN(sats.reduce((a, b) => a + b, 0) / sats.length, 0) + " %" : "—", "calidad de conexión de los clientes"],
+    ["Satisfacción media", sats.length ? fmtN(sats.reduce((a, b) => a + b, 0) / sats.length, 0) + " %" : "—", aps.some((a) => (a.platform === "openwrt" && a.sat != null)) ? "calidad de conexión; estimada en los AP con OpenWrt" : "calidad de conexión de los clientes"],
   ];
   $("#tiles").innerHTML = tiles.map(([l, v, d]) => `<div class="tile"><div class="l">${esc(l)}</div><div class="v">${esc(v)}</div><div class="d">${esc(d)}</div></div>`).join("");
   $("#statsNote").textContent = `Una muestra cada ${cur.every} s · se actualiza sola`;
@@ -1268,6 +1271,11 @@ function renderStats() {
         ...b.map(([band, pts], i) => ({ name: `${nameOf(a)} · ${band}`, color: i ? `color-mix(in srgb, ${color(a.mac)} 55%, var(--surface-1))` : color(a.mac), pts }))] : [own];
     }),
     fmt: (v) => fmtN(v, 0) + " %", axisFmt: (v) => fmtN(v, 0), ticks: [0, 25, 50, 75, 100], ref: { v: cur.settings?.busy_channel_pct ?? 60, label: "muy ocupado" } });
+  const pct = (id, i, title, sub, more = {}) => lineChart($(id), { title, sub: sub + span, series: aps.map((a) => ({ name: nameOf(a), color: color(a.mac), pts: (hist.series[a.mac] || []).map((p) => [p[0], p[i]]) })),
+    fmt: (v) => fmtN(v, 0) + " %", axisFmt: (v) => fmtN(v, 0), ticks: [0, 25, 50, 75, 100], ...more });
+  pct("#chCpu", 6, "CPU", "% del procesador en uso, por AP");
+  pct("#chMem", 7, "Memoria", "% de la memoria en uso, por AP", { ref: { v: cur.settings?.high_mem_pct ?? 90, label: "casi llena" } });
+  pct("#chSat", 4, "Satisfacción", "Calidad media de la conexión de los clientes, por AP");
   const th = (cols) => "<tr>" + cols.map(([t, n]) => `<th class="${n ? "num" : ""}">${esc(t)}</th>`).join("") + "</tr>";
   $("#apTable").innerHTML = th([["Punto de acceso"], ["Estado"], ["Canal", 1], ["Clientes", 1], ["Señal media", 1], ["Uso del canal", 1], ["CPU", 1], ["Memoria", 1], ["Satisfacción", 1], ["Bajada", 1], ["Subida", 1], ["Encendido", 1]]) +
     aps.map((a) => `<tr><td${dv(nameOf(a))}><span class="key" style="background:${color(a.mac)}"></span>${esc(nameOf(a))}<span class="l2 ind">${esc(a.ip || "")}</span></td>
@@ -1305,7 +1313,7 @@ function trafficAxis(series) {
 // Cada celda lleva su valor real en data-v (número o texto) para ordenar por él y no por lo que se muestra.
 // El orden elegido se recuerda en el navegador y se vuelve a aplicar cada vez que la tabla se redibuja.
 const dv = (v) => ` data-v="${v == null ? "" : esc(String(v))}"`;
-const cliSortName = (c) => c.alias || c.hostname || c.mac;
+const cliSortName = (c) => c.alias || cliHost(c);
 const ipKey = (ip) => ip ? ip.split(".").map((n) => n.padStart(3, "0")).join(".") : null;
 let sortState = {};
 try { sortState = JSON.parse(localStorage.getItem("uapman.orden") || "{}") || {}; } catch { sortState = {}; }
@@ -1382,8 +1390,10 @@ document.addEventListener("toggle", (e) => {
 }, true);
 function keepOpen(det, key) { det.dataset.keep = key; if (openDet.has(key)) det.open = true; }
 
+// Sin nombre conocido: el fabricante, o que la MAC es aleatoria (lo normal en móviles), y cómo acaba la MAC
+const cliHost = (c) => c.hostname || (c.maker || isRandomMac(c.mac) ? `${c.maker || "MAC privada"} (…${c.mac.slice(-5)})` : "(sin nombre)");
 function cliName(c) {
-  const host = c.hostname || "(sin nombre)";
+  const host = cliHost(c);
   const note = c.note ? ` <span class="tag" title="${esc(c.note)}">nota</span>` : "";
   // el nombre del equipo y la MAC, en una segunda línea: la columna no se ensancha y caben todas
   return c.alias ? `<b>${esc(c.alias)}</b>${note}<span class="l2">${esc(host)} · ${esc(c.mac)}</span>`
@@ -1564,9 +1574,9 @@ const STATS_MIN = 60;
 let cliInfo = null;
 function showCliHead(h) {
   cliInfo = h;
-  $("#cliTitle").textContent = h.alias || h.hostname || "(sin nombre)";
+  $("#cliTitle").textContent = h.alias || cliHost(h);
   $("#cliNote").textContent = h.note || "";
-  $("#cliSub").textContent = (h.alias ? (h.hostname || "(sin nombre)") + " · " : "") + (h.subRest || "");
+  $("#cliSub").textContent = (h.alias ? cliHost(h) + " · " : "") + (h.subRest || "");
   $("#a-alias").value = h.alias || ""; $("#a-note").value = h.note || "";
   const w = $("#aliasWarn");
   w.hidden = !isRandomMac(h.mac);
