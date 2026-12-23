@@ -126,6 +126,7 @@ def read(out):
                 continue
             dev = ifname.get(sec)
             nets.append({"id": sec, "ssid": w.get("ssid", ""), "mode": w.get("mode", "ap"), "security": security(w.get("encryption")),
+                         "key": w.get("key", "") if re.match("psk|sae", w.get("encryption", "")) else "",
                          "hidden": w.get("hidden") == "1", "isolate": w.get("isolate") == "1", "network": w.get("network", ""),
                          "enabled": r.get("disabled") != "1" and w.get("disabled") != "1", "up": dev in air, "ifname": dev,
                          "clients": len(js(b["if"].get(dev, {}).get("assoc")).get("results") or [])})
@@ -165,7 +166,7 @@ def channels(freqlist):
 
 
 def summarize(ip, user, out):
-    """Datos de la pestaña «Puntos de acceso». Las claves de las WiFi se quedan aquí: la página no las necesita."""
+    """Datos de la pestaña «Puntos de acceso». Lleva las claves WiFi, como con los AP de Ubiquiti: la página las muestra."""
     _, ap, _ = read(out)
     nets = [n for r in ap["radios"] for n in r["nets"] if n["enabled"] and n["mode"] == "ap"]
     cc = next((r["country"] for r in ap["radios"] if r["country"]), "")
@@ -258,14 +259,14 @@ def quote(v):
 
 
 def fields(ap):
-    """Los ajustes que se pueden cambiar, tal como están configurados: {nombre: valor}. Las claves WiFi no están."""
+    """Los ajustes que se pueden cambiar, tal como están configurados: {nombre: valor}."""
     f = {"name": ap["hostname"], "led": ap["led"]}
     for r in ap["radios"]:
         k = f"radio.{r['name']}."
         f[k + "channel"], f[k + "width"], f[k + "txpower"] = r["channel_cfg"], r["width_cfg"], r["txpower_cfg"]
         for n in r["nets"]:
             k = f"net.{n['id']}."
-            f.update({k + "enabled": n["enabled"], k + "ssid": n["ssid"], k + "hidden": n["hidden"], k + "isolate": n["isolate"]})
+            f.update({k + "enabled": n["enabled"], k + "ssid": n["ssid"], k + "key": n["key"], k + "hidden": n["hidden"], k + "isolate": n["isolate"]})
     return f
 
 
@@ -285,7 +286,7 @@ def plan(out, changes, check_ssid, check_psk):
     for key, v in changes.items():
         kind, _, rest = key.partition(".")
         sec, _, opt = rest.rpartition(".")
-        if key not in now and not (kind == "net" and opt == "key" and sec in nets):
+        if key not in now:
             raise Invalid("ese ajuste no existe en el AP: recarga la página")
         if isinstance(now.get(key), bool):
             if not isinstance(v, bool):
@@ -336,8 +337,6 @@ def plan(out, changes, check_ssid, check_psk):
                 put(path + ".key", check_psk(v))
                 if enc == "none":   # abierta (p. ej. la que trae OpenWrt): con clave pasa a WPA2
                     put(path + ".encryption", "psk2")
-                changed.append(key)
-                continue
             elif opt == "enabled":
                 pass   # abajo, con la radio
             else:

@@ -621,12 +621,12 @@ function renderPanel() {
 }
 // ---- AP con OpenWrt ----
 // Una sola página: una tarjeta por banda. El borrador (drafts[mac]) usa los mismos nombres que openwrt.py: «name», «led»,
-// «radio.<radio>.channel», «net.<red>.ssid»… La clave WiFi no llega del servidor: solo se envía si se escribe una nueva.
+// «radio.<radio>.channel», «net.<red>.ssid»…
 function owBase(ap) {
   const b = { name: ap.hostname, led: ap.led };
   for (const r of ap.radios || []) {
     for (const k of ["channel", "width", "txpower"]) b[`radio.${r.name}.${k}`] = r[k + "_cfg"];
-    for (const n of r.nets) { for (const k of ["enabled", "ssid", "hidden", "isolate"]) b[`net.${n.id}.${k}`] = n[k]; b[`net.${n.id}.key`] = ""; }
+    for (const n of r.nets) { for (const k of ["enabled", "ssid", "key", "hidden", "isolate"]) b[`net.${n.id}.${k}`] = n[k]; }
   }
   return b;
 }
@@ -646,8 +646,8 @@ function drawOwrt(p, ap) {
   const state = (r) => !r.nets.some((n) => n.enabled) ? "Apagada" : r.up ? `En el canal ${r.channel ?? "—"}, ${esc(r.width)} MHz, ${r.txpower ?? "—"} dBm` : "Encendida, pero no emite";
   const netBox = (r, n) => { const k = `net.${n.id}.`, open = n.security === "abierta"; return `<fieldset class="ownet"><legend>${esc(n.ssid || "Red")} <span class="hint">${esc(n.security)}${n.up ? ` · ${n.clients} cliente${n.clients === 1 ? "" : "s"}` : ""}${n.mode !== "ap" ? " · modo " + esc(n.mode) : ""}${n.network && n.network !== "lan" ? " · red " + esc(n.network) : ""}</span></legend>
       ${chk(k + "enabled", "Red encendida")}
-      <div class="two"><div class="field"><label for="${fid(k + "ssid")}">Nombre de la red</label><input id="${fid(k + "ssid")}" data-o="${esc(k)}ssid" value="${esc(v[k + "ssid"])}" maxlength="32" autocomplete="off">${err(k + "ssid")}</div>
-      <div class="field"><label for="${fid(k + "key")}">Contraseña nueva</label><input id="${fid(k + "key")}" data-o="${esc(k)}key" type="password" value="${esc(v[k + "key"])}" maxlength="63" autocomplete="new-password" placeholder="${open ? "Red abierta, sin contraseña" : "Vacío = no cambiarla"}">${err(k + "key")}${open ? '<div class="hint">Con contraseña pasará a WPA2.</div>' : ""}</div></div>
+      <div class="field"><label for="${fid(k + "ssid")}">Nombre de la red</label><input id="${fid(k + "ssid")}" data-o="${esc(k)}ssid" value="${esc(v[k + "ssid"])}" maxlength="32" autocomplete="off">${err(k + "ssid")}</div>
+      <div class="field"><label for="${fid(k + "key")}">Contraseña</label><div class="row"><input id="${fid(k + "key")}" data-o="${esc(k)}key" type="password" value="${esc(v[k + "key"])}" maxlength="63" autocomplete="new-password" placeholder="${open ? "Red abierta" : ""}"><button type="button" class="see" style="flex:0 0 auto">Ver</button></div>${err(k + "key")}${open ? '<div class="hint">Con contraseña pasará a WPA2.</div>' : ""}</div>
       <div class="two">${chk(k + "hidden", "Ocultar el nombre")}${chk(k + "isolate", "Aislar clientes entre sí")}</div></fieldset>`; };
   p.innerHTML = `
     <button type="button" class="back" id="closeBtn">← Puntos de acceso</button>
@@ -677,6 +677,7 @@ function drawOwrt(p, ap) {
   $("#closeBtn").onclick = () => select(null);
   $("#forgetBtn").onclick = () => forget(ap);
   $("#owForm").oninput = (e) => { const t = e.target, k = t.dataset.o; if (!k) return; (drafts[ap.mac] ||= {})[k] = t.type === "checkbox" ? t.checked : t.value; owBar(ap); };
+  $("#owForm").onclick = (e) => { const t = e.target; if (t.matches(".see")) { const i = t.previousElementSibling, pw = i.type === "password"; i.type = pw ? "text" : "password"; t.textContent = pw ? "Ocultar" : "Ver"; } };
   $("#locBtn").onclick = async () => {
     const on = !locating.has(ap.ip);
     try { await api("/api/ap/action", { ip: ap.ip, action: on ? "locate" : "unlocate" }); on ? locating.add(ap.ip) : locating.delete(ap.ip); $("#locBtn").textContent = on ? "Dejar de localizar" : "Localizar"; toast(on ? "El LED del AP está parpadeando" : "El LED vuelve a su estado normal"); }

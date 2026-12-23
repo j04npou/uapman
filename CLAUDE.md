@@ -59,7 +59,7 @@ Adding an AP setting touches: `fields_adv` (or `fields_from_cfg`), `adv_changes`
 - Only `wireless`, `system` and the root password are changed; network settings are not covered. Actions that exist only for Ubiquiti must call `only_ubnt`.
 - Field names (`radio.<radio>.channel`, `net.<section>.ssid`…) are shared by `openwrt.fields` and `owBase` in `index.html`.
 - An AP with several radios leaves `samples.cu` empty and stores channel usage per band in `rsamples`. CPU and channel usage are computed from counter differences between two readings, so the first one is empty.
-- WiFi keys read from `uci` must not reach the page.
+- WiFi keys are sent to the page (shown masked with a «Ver» button), as with Ubiquiti APs. The SSH password never is.
 
 ### Identity, credentials and inventory
 
