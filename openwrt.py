@@ -3,6 +3,7 @@
 No se conecta a nada por sí mismo: server.py ejecuta las órdenes y le pasa el texto. La salida va en bloques que empiezan por «@@nombre»; un bloque
 que falte (un paquete que ese AP no tiene) deja sus datos vacíos, no da error.
 """
+import ipaddress
 import json
 import re
 import shlex
@@ -21,8 +22,12 @@ _IFACES = ("for h in $(ubus list 'hostapd.*' 2>/dev/null); do i=${h#hostapd.}; "
 _STATS = ("echo \"@@if $i clients\"; ubus call $h get_clients; "
           "echo \"@@if $i survey\"; ubus call iwinfo survey \"{\\\"device\\\":\\\"$i\\\"}\"; "
           "echo \"@@if $i bytes\"; cat /sys/class/net/$i/statistics/tx_bytes /sys/class/net/$i/statistics/rx_bytes; ")
-# Lo que admite cada radio (también apagada), el LED de estado y si hay un cambio a medio confirmar
-_CAPS = ("for r in $(uci -q show wireless | sed -n 's/^wireless\\.\\([^.=]*\\)=wifi-device$/\\1/p'); do "
+# Lo que admite cada radio (también apagada), el LED de estado, si hay un cambio a medio confirmar y cómo está la red del AP
+_CAPS = ("echo @@uci2; uci -X show firewall; uci -X show dhcp; echo @@ifaces; ubus call network.interface dump; "
+         "echo @@services; for s in firewall dnsmasq; do /etc/init.d/$s enabled && echo $s; done; "
+         "pgrep dnsmasq >/dev/null && echo dns; nft list chain inet fw4 forward_uinvitados | grep -q 192.168.0.0 && echo filter; "
+         "echo @@switch; uci -q get network.@switch_vlan[0].device >/dev/null && swconfig dev switch0 help | head -n 1; "
+         "for r in $(uci -q show wireless | sed -n 's/^wireless\\.\\([^.=]*\\)=wifi-device$/\\1/p'); do "
          "for w in info freqlist txpowerlist; do echo \"@@if $r cap_$w\"; ubus call iwinfo $w \"{\\\"device\\\":\\\"$r\\\"}\"; done; done; "
          "echo @@led; [ -f /lib/functions/leds.sh ] && ( . /lib/functions/leds.sh; get_dt_led running ); "
          "echo @@led_off; uci -q get system.uapman_led.sysfs; "
@@ -35,6 +40,11 @@ BACKUP_CMD = "uci export"
 ISO = {"724": "ES", "250": "FR", "620": "PT", "276": "DE", "826": "GB", "840": "US"}   # como los numera Ubiquiti
 COUNTRIES = {"ES": "España", "FR": "Francia", "PT": "Portugal", "DE": "Alemania", "GB": "Reino Unido", "US": "Estados Unidos"}
 BANDS = {"2g": "2,4 GHz", "5g": "5 GHz", "6g": "6 GHz"}
+PACKAGES = ("wireless", "system", "network", "firewall", "dhcp")   # los ficheros de /etc/config que se pueden cambiar
+MAX_NETS = 3   # además de la principal
+GUEST, GUEST_ZONE, GUEST_BR = "uapman_guest", "uinvitados", "br-uguest"
+# Lo que no pueden ver los invitados: las redes privadas, la de los operadores y las direcciones locales
+PRIVATE = ["192.168.0.0/16", "172.16.0.0/12", "10.0.0.0/8", "100.64.0.0/10", "169.254.0.0/16"]
 
 
 def either(owrt_cmd, ubnt_cmd):
@@ -77,9 +87,9 @@ def integer(x):
 def uci_dict(text):
     """Salida de «uci -X show» → {paquete: {sección: {".type": tipo, opción: valor}}}, en el orden del fichero. Las listas
     quedan separadas por espacios."""
-    out = {"wireless": {}, "system": {}, "network": {}}
+    out = {p: {} for p in PACKAGES}
     for line in text.splitlines():
-        m = re.match(r"(wireless|system|network)\.([^.=]+)(?:\.([^.=]+))?=(.*)", line)
+        m = re.match(r"(wireless|system|network|firewall|dhcp)\.([^.=]+)(?:\.([^.=]+))?=(.*)", line)
         if not m:
             continue
         try:
@@ -88,6 +98,21 @@ def uci_dict(text):
             val = m[4].strip("'")
         out[m[1]].setdefault(m[2], {})[m[3] or ".type"] = val
     return out
+
+
+def config_text(out):
+    """La configuración leída con INFO_CMD, tal cual la da uci."""
+    b = blocks(out)
+    return b.get("uci", "") + b.get("uci2", "")
+
+
+def config(out):
+    return uci_dict(config_text(out))
+
+
+def technical(out):
+    """Lo que se compara clave por clave con la copia guardada: lo que uapman maneja, no toda la red del AP."""
+    return "\n".join(x for x in config_text(out).splitlines() if re.match(r"wireless\.|system\.|\w+\.uapman_", x))
 
 
 def section(pkg, kind):
@@ -197,8 +222,9 @@ def networks(cfg):
                 continue
             enc = w.get("encryption") or "none"
             is_open = enc in ("none", "owe")
+            guest, vlan = w.get("network") == GUEST, re.fullmatch(r"uapman_v(\d+)", w.get("network", ""))
             x = {"ssid": w.get("ssid", ""), "psk": w.get("key", "") if re.match("psk|sae", enc) else "", "open": is_open,
-                 "guest": False, "isolate": w.get("isolate") == "1", "hidden": w.get("hidden") == "1", "vlan": "",
+                 "guest": guest, "isolate": guest or w.get("isolate") == "1", "hidden": w.get("hidden") == "1", "vlan": vlan[1] if vlan else "",
                  "on": w.get("disabled") != "1" and cfg[name].get("disabled") != "1", "security": security(enc),
                  "network": w.get("network", "")}
             band = cfg[name].get("band", "")
@@ -232,6 +258,7 @@ def fields(uci):
          "dtim": first.get("dtim_period", "2"), "uapsd": first.get("uapsd") == "1", "mcast": first.get("multicast_to_unicast") == "1",
          "macfilter": first["macfilter"] if first.get("macfilter") in ("allow", "deny") else "off",
          "macs": sorted(first.get("maclist", "").lower().split()),
+         "syslog_ip": sy.get("log_ip", "") if sy.get("log_remote") != "0" else "", "syslog_port": sy.get("log_port", "514"),
          "ipmode": "static" if static else "dhcp", "ip": addr if static else "", "netmask": mask if static else "",
          "gateway": lan.get("gateway", "") if static else "", "dns1": dns[0] if static else "", "dns2": dns[1] if static else "",
          "nets": [{k: v for k, v in n.items() if k not in ("security", "network")} for n in nets[1:]]}
@@ -348,6 +375,19 @@ def quote(v):
     return "'" + v.replace("'", "'\\''") + "'"
 
 
+def ipv4(text, kind=ipaddress.ip_address):
+    try:
+        x = kind(text)
+        return x if x.version == 4 else None
+    except ValueError:
+        return None
+
+
+def without_ids(f):
+    """Los ajustes sin los nombres internos de las redes, que pueden cambiar al borrar otra."""
+    return {**f, "nets": [{k: v for k, v in n.items() if k != "id"} for n in f["nets"]]}
+
+
 def simulate(uci, cmds):
     """Cómo queda la configuración con esas órdenes: lo que debe leerse después."""
     new = {p: {k: dict(v) for k, v in secs.items()} for p, secs in uci.items()}
@@ -371,11 +411,71 @@ def render(cmds):
     return "\n".join(out) + "\n"
 
 
-def plan(out, changes, check_ssid, check_psk, host_re, timezones):
-    """Valida los cambios de la página contra lo que tiene el AP. Devuelve (órdenes, ajustes que debe tener después, nombres
-    de lo que cambia)."""
-    _, ap, _ = read(out)
-    uci = uci_dict(blocks(out).get("uci", ""))
+def own(uci):
+    """Secciones de la red de invitados y de las VLAN: {(paquete, sección): opciones}. Las crea y las borra uapman."""
+    return {(p, k): v for p in ("network", "firewall", "dhcp") for k, v in uci[p].items() if k.startswith("uapman_")}
+
+
+def lan_ports(uci):
+    """Puertos de cable del puente de la LAN: (puente, [puertos])."""
+    name = uci["network"].get("lan", {}).get("device", "")
+    dev = next((v for v in uci["network"].values() if v.get(".type") == "device" and v.get("name") == name and v.get("type") == "bridge"), {})
+    return dev, dev.get("ports", "").split()
+
+
+def infrastructure(uci, b, ip):
+    """Lo que necesitan las redes WiFi de uci además de sí mismas: {(paquete, sección): opciones}. Las listas son listas.
+
+    Invitados: red propia del AP con sus IP; salen a Internet por la LAN con la dirección del AP, y el cortafuegos corta las
+    redes privadas. VLAN: un puente con el cable etiquetado, donde el AP no tiene dirección."""
+    nets, had, out = networks(uci["wireless"]), own(uci), {}
+    if any(n["guest"] for n in nets):
+        zone = next((v["name"] for v in uci["firewall"].values() if v.get(".type") == "zone" and "lan" in v.get("network", "").split()), None)
+        if not zone or not {"firewall", "dnsmasq"} <= set(b.get("services", "").split()):
+            raise Invalid("la red de invitados necesita el cortafuegos y el servidor DHCP del AP (firewall y dnsmasq), y alguno está "
+                          "desactivado: actívalos en LuCI")
+        addr = had.get(("network", GUEST), {}).get("ipaddr")
+        if not addr:
+            addr = "172.29.77.1" if ip.startswith("10.77.0.") else "10.77.0.1"
+        rule = {".type": "rule", "src": GUEST_ZONE}
+        out.update({
+            ("network", GUEST + "_dev"): {".type": "device", "name": GUEST_BR, "type": "bridge", "bridge_empty": "1", "ipv6": "0"},
+            ("network", GUEST): {".type": "interface", "device": GUEST_BR, "proto": "static", "ipaddr": addr, "netmask": "255.255.255.0"},
+            ("dhcp", GUEST): {".type": "dhcp", "interface": GUEST, "start": "10", "limit": "240", "leasetime": "2h", "force": "1",
+                              "dhcpv4": "server", "dhcpv6": "disabled", "ra": "disabled"},
+            ("firewall", GUEST): {".type": "zone", "name": GUEST_ZONE, "network": [GUEST], "input": "REJECT", "output": "ACCEPT", "forward": "REJECT"},
+            ("firewall", GUEST + "_dhcp"): {**rule, "name": "uapman: DHCP de invitados", "family": "ipv4", "proto": "udp", "dest_port": "67", "target": "ACCEPT"},
+            ("firewall", GUEST + "_dns"): {**rule, "name": "uapman: DNS de invitados", "family": "ipv4", "proto": "tcp udp", "dest_port": "53", "target": "ACCEPT"},
+            ("firewall", GUEST + "_lan"): {**rule, "name": "uapman: invitados sin red local", "dest": "*", "family": "ipv4", "proto": "all",
+                                           "dest_ip": PRIVATE, "target": "REJECT"},
+            ("firewall", GUEST + "_v6"): {**rule, "name": "uapman: invitados sin IPv6", "dest": "*", "family": "ipv6", "proto": "all", "target": "REJECT"},
+            ("firewall", GUEST + "_fwd"): {".type": "forwarding", "src": GUEST_ZONE, "dest": zone, "family": "ipv4"},
+            ("firewall", GUEST + "_nat"): {".type": "nat", "name": "uapman: salida de invitados", "src": zone, "src_ip": addr[:-1] + "0/24",
+                                           "family": "ipv4", "proto": "all", "target": "MASQUERADE"}})
+    for vid in sorted({n["vlan"] for n in nets if n["vlan"]}, key=int):
+        dev, ports = lan_ports(uci)
+        m = re.fullmatch(r"(eth\d+)(?:\.(\d+))?", ports[0]) if len(ports) == 1 else None
+        if not m or dev.get("vlan_filtering") == "1":
+            raise Invalid("la red por cable de este AP no es la habitual: no puedo añadirle VLAN con seguridad")
+        name = f"uapman_v{vid}"
+        if m[2]:   # el cable pasa por el switch del AP: también hay que dejar pasar la VLAN por él
+            sw = next((v for v in uci["network"].values() if v.get(".type") == "switch_vlan" and v.get("vlan") == m[2]), None)
+            if vid == m[2]:
+                raise Invalid(f"la VLAN {vid} es la que usa el AP por dentro: elige otra")
+            if not sw or "AR8327" not in b.get("switch", ""):   # otros modelos no mezclan tráfico con y sin etiqueta en un puerto
+                raise Invalid("el switch de este AP no permite añadir VLAN sin cortar su propia conexión")
+            out[("network", name + "_sw")] = {".type": "switch_vlan", "device": sw["device"], "vlan": vid,
+                                              "ports": " ".join(x.rstrip("t") + "t" for x in sw.get("ports", "").split())}
+        out[("network", name + "_dev")] = {".type": "device", "name": f"br-uv{vid}", "type": "bridge", "ports": [f"{m[1]}.{vid}"], "ipv6": "0"}
+        out[("network", name)] = {".type": "interface", "device": f"br-uv{vid}", "proto": "none"}
+    return out
+
+
+def plan(out, changes, check_ssid, check_psk, host_re, timezones, ip=""):
+    """Valida los cambios de la página contra lo que tiene el AP. Devuelve (órdenes, lo que debe tener después, nombres de lo
+    que cambia)."""
+    b, ap, _ = read(out)
+    uci = config(out)
     w, now, nets = uci["wireless"], fields(uci), networks(uci["wireless"])
     live = {r["name"]: r for r in ap["radios"]}
     sfx = {x: n for n, x in ordered_radios(w)}
@@ -392,9 +492,9 @@ def plan(out, changes, check_ssid, check_psk, host_re, timezones):
         elif old != v:
             cmds.append(("set", pkg, sec, opt, v))
 
-    def secure(n, psk):
+    def secure(n, psk, secs=None):
         """Cambia la contraseña de una red; None = dejarla abierta."""
-        for sec in n["id"].split("+"):
+        for sec in secs or n["id"].split("+"):
             enc = w[sec].get("encryption") or "none"
             if not re.match(r"none$|owe$|psk|sae", enc):
                 raise Invalid(f"la red «{n['ssid']}» usa otro tipo de seguridad: se cambia en LuCI")
@@ -404,9 +504,9 @@ def plan(out, changes, check_ssid, check_psk, host_re, timezones):
             elif enc in ("none", "owe"):
                 put("wireless", sec, "encryption", "psk2")
 
-    def network(n, x):
+    def network(n, x, secs=None):
         """Lleva la red n a lo que dice x (solo las claves que trae)."""
-        secs = n["id"].split("+")
+        secs = secs or n["id"].split("+")
         for k in ("hidden", "isolate", "on"):
             if k in x and not isinstance(x[k], bool):
                 raise Invalid("petición no válida")
@@ -417,10 +517,15 @@ def plan(out, changes, check_ssid, check_psk, host_re, timezones):
             if k in x and x[k] != n[k]:
                 for sec in secs:
                     put("wireless", sec, k, "1" if x[k] else "0")
+                    if k == "isolate":   # y tampoco entre bandas ni con otras redes aisladas
+                        put("wireless", sec, "bridge_isolate", "1" if x[k] else None)
         if "on" in x:
-            on[n["id"]] = x["on"]
+            on.update({sec: x["on"] for sec in secs})
 
-    on = {n["id"]: n["on"] for n in nets}
+    on = {sec: n["on"] for n in nets for sec in n["id"].split("+")}   # sección → encendida; al final, las que quedan
+    before = dict(on)
+    radio_of = {sec: next(r for r in sfx.values() if r in w[sec].get("device", "").split()) for sec in on}
+    gone = []
     main = nets[0] if nets else None
     text = lambda k: str(changes[k]).strip()
     for k in changes:
@@ -430,8 +535,6 @@ def plan(out, changes, check_ssid, check_psk, host_re, timezones):
             raise Invalid("petición no válida")
         if k in ("ssid", "psk", "hidden", "isolate", "on", "dtim", "uapsd", "mcast", "macfilter", "macs") and not main:
             raise Invalid("este AP no tiene ninguna red WiFi creada")
-        if k in ("ipmode", "ip", "netmask", "gateway", "dns1", "dns2") and text(k) != now[k]:
-            raise Invalid("la dirección IP de los AP con OpenWrt aún no se puede cambiar desde uapman")
 
     sys_id = section(uci["system"], "system")[0]
     if "name" in changes:
@@ -461,6 +564,42 @@ def plan(out, changes, check_ssid, check_psk, host_re, timezones):
         if hosts:
             put("system", sec, "server", hosts)
         put("system", sec, "enabled", "1" if hosts else "0")
+    if any(k in changes and text(k) != now[k] for k in ("syslog_ip", "syslog_port")):
+        to, port = (text(k) if k in changes else now[k] for k in ("syslog_ip", "syslog_port"))
+        if to and (not ipv4(to) or not port.isdigit() or not 1 <= int(port) <= 65535):
+            raise Invalid("la IP o el puerto del servidor de registros no son válidos")
+        put("system", sys_id, "log_ip", to or None)
+        put("system", sys_id, "log_port", str(int(port)) if to else None)
+        put("system", sys_id, "log_proto", "udp" if to else None)
+        put("system", sys_id, "log_remote", None)
+    ipkeys = ("ipmode", "ip", "netmask", "gateway", "dns1", "dns2")
+    if any(k in changes and text(k) != now[k] for k in ipkeys):
+        v = {k: text(k) if k in changes else now[k] for k in ipkeys}
+        if not lan_ports(uci)[1] or uci["network"]["lan"].get("proto") not in ("dhcp", "static"):
+            raise Invalid("la red de este AP no es la habitual: cambia su dirección en LuCI")
+        if v["ipmode"] == "static":
+            net = ipv4(f"{v['ip']}/{v['netmask']}", ipaddress.ip_interface)
+            gw, dns = ipv4(v["gateway"]), [x for x in (v["dns1"], v["dns2"]) if x]
+            if not net or not gw or not all(ipv4(x) for x in dns):
+                raise Invalid("IP, máscara, puerta de enlace o DNS no válidos")
+            if gw not in net.network or gw == net.ip or net.ip in (net.network.network_address, net.network.broadcast_address):
+                raise Invalid("la puerta de enlace debe estar en la misma red que la IP")
+            if not dns:
+                raise Invalid("pon al menos un servidor DNS")
+            guest = uci["network"].get(GUEST, {}).get("ipaddr")
+            if guest and ipaddress.ip_network(guest + "/24", False).overlaps(net.network):
+                raise Invalid("esa red es la que usa el AP para los invitados: quita antes la red de invitados")
+            put("network", "lan", "proto", "static")
+            for k, x in (("ipaddr", str(net.ip)), ("netmask", str(net.netmask)), ("gateway", str(gw)), ("dns", dns)):
+                put("network", "lan", k, x)
+            if "lan" in uci["dhcp"]:   # con IP fija, OpenWrt repartiría direcciones en la red de casa
+                put("dhcp", "lan", "ignore", "1")
+        elif v["ipmode"] == "dhcp":
+            put("network", "lan", "proto", "dhcp")
+            for k in ("ipaddr", "netmask", "gateway", "dns", "broadcast"):
+                put("network", "lan", k, None)
+        else:
+            raise Invalid("modo de IP no válido")
     if "country" in changes and text("country") != now["country"]:
         if text("country") not in ISO:
             raise Invalid("país no soportado")
@@ -515,24 +654,88 @@ def plan(out, changes, check_ssid, check_psk, host_re, timezones):
                     put("wireless", sec, "macfilter", None if pol == "off" else pol)
                     put("wireless", sec, "maclist", macs)
     if "nets" in changes:
-        want = changes["nets"]
-        if not isinstance(want, list) or not all(isinstance(x, dict) for x in want) or [x.get("id") for x in want] != [n["id"] for n in nets[1:]]:
-            raise Invalid("las redes del AP han cambiado, o se quieren añadir o quitar: de momento eso se hace en LuCI")
-        for n, x in zip(nets[1:], want):
-            if x.get("guest") or x.get("vlan") or x.get("bands", n["bands"]) != n["bands"]:
-                raise Invalid("invitados, VLAN y banda aún no se pueden cambiar en los AP con OpenWrt")
-            network(n, {k: x[k] for k in ("ssid", "hidden", "isolate", "on") if k in x})
-            psk = None if x.get("open") else str(x.get("psk") or "")
-            if (psk is None) != n["open"] or (psk or "") != n["psk"]:
-                secure(n, None if psk is None else check_psk(psk))
-    # Para la página, una red está encendida o no. En OpenWrt cuentan la red y su radio: la radio sigue a sus redes.
-    if any(on[n["id"]] != n["on"] for n in nets):
+        want, left = changes["nets"], {n["id"]: n for n in nets[1:]}
+        if not main:
+            raise Invalid("este AP no tiene ninguna red WiFi creada")
+        if not isinstance(want, list) or not all(isinstance(x, dict) for x in want):
+            raise Invalid("lista de redes no válida")
+        if len(want) > max(MAX_NETS, len(left)):
+            raise Invalid(f"como mucho {MAX_NETS} redes adicionales por AP")
+        bands = {}
         for name in sfx.values():
-            here = {sec: on[n["id"]] for n in nets for sec in n["id"].split("+") if name in w[sec].get("device", "").split()}
+            bands.setdefault(w[name].get("band", ""), name)
+        for x in want:
+            n, guest, vlan = left.pop(x.get("id"), None), x.get("guest") is True, str(x.get("vlan") or "").strip()
+            ssid, psk = check_ssid(str(x.get("ssid") or "")), None if x.get("open") else str(x.get("psk") or "")
+            if vlan and not (re.fullmatch(r"[0-9]{1,4}", vlan) and 2 <= int(vlan) <= 4094):
+                raise Invalid(f"VLAN no válida en «{ssid}»: entre 2 y 4094, o vacía")
+            if vlan and guest:
+                raise Invalid(f"«{ssid}»: en los AP con OpenWrt los invitados ya van en su propia red; elige invitados o VLAN, no las dos cosas")
+            on_bands = x.get("bands", n["bands"] if n else list(bands))
+            if not isinstance(on_bands, list) or not on_bands or any(z not in bands for z in on_bands) or len(set(on_bands)) != len(on_bands):
+                raise Invalid(f"banda no válida en «{ssid}»")
+            y = {"ssid": ssid, "hidden": x.get("hidden", False), "isolate": True if guest else x.get("isolate", False), "on": x.get("on", True)}
+            if any(not isinstance(v, bool) for k, v in y.items() if k != "ssid"):
+                raise Invalid("petición no válida")
+            where = GUEST if guest else f"uapman_v{int(vlan)}" if vlan else "lan"
+            have = {w[radio_of[sec]].get("band", ""): sec for sec in n["id"].split("+")} if n else {}
+            keep = [sec for z, sec in have.items() if z in on_bands]
+            gone += [sec for z, sec in have.items() if z not in on_bands]
+            if keep:
+                network(n, y, keep)
+                if (psk is None) != n["open"] or (psk or "") != n["psk"]:
+                    secure(n, None if psk is None else check_psk(psk), keep)
+                if (guest, str(int(vlan)) if vlan else "") != (n["guest"], n["vlan"]):
+                    for sec in keep:
+                        put("wireless", sec, "network", where)
+            for z in on_bands:
+                if z in have:
+                    continue
+                sec = next(f"uapman_w{i}" for i in range(1, 99) if f"uapman_w{i}" not in w and f"uapman_w{i}" not in radio_of)
+                enc = w[next(iter(have.values()))].get("encryption", "") if n and not n["open"] else ""
+                if n and not n["open"] and not re.match("psk|sae", enc):
+                    raise Invalid(f"la red «{n['ssid']}» usa otro tipo de seguridad: se cambia en LuCI")
+                new = {"device": bands[z], "mode": "ap", "network": where if not n or guest or vlan or n["guest"] or n["vlan"] else n["network"] or "lan",
+                       "ssid": ssid, "encryption": "none" if psk is None else enc or "psk2"}
+                if psk is not None:
+                    new["key"] = check_psk(psk)
+                new.update({k: "1" for k in ("hidden", "isolate") if y[k]})
+                if y["isolate"]:
+                    new["bridge_isolate"] = "1"
+                cmds.append(("set", "wireless", sec, None, "wifi-iface"))
+                cmds.extend(("set", "wireless", sec, k, v) for k, v in new.items())
+                radio_of[sec], on[sec] = bands[z], y["on"]
+        gone += [sec for n in left.values() for sec in n["id"].split("+")]
+        for sec in gone:
+            on.pop(sec)
+    # Para la página, una red está encendida o no. En OpenWrt cuentan la red y su radio: la radio sigue a sus redes.
+    if on != before:
+        for name in sfx.values():
+            here = {sec: v for sec, v in on.items() if radio_of[sec] == name}
             for sec, v in here.items():
-                put("wireless", sec, "disabled", "0" if v else "1")
-            if here:
+                if (w.get(sec, {}).get("disabled") != "1") != v:
+                    put("wireless", sec, "disabled", "0" if v else "1")
+            if here and (w[name].get("disabled") != "1") != any(here.values()):
                 put("wireless", name, "disabled", "0" if any(here.values()) else "1")
+    # Las secciones sin nombre se numeran por orden: borrar una cambia el de las siguientes. Por eso, al final y de atrás adelante.
+    cmds = [c for c in cmds if c[2] not in gone]
+    cmds += [("delete", "wireless", sec, None, None) for sec in reversed(list(w)) if sec in gone]
+
+    new, had = simulate(uci, cmds), own(uci)
+    need = infrastructure(new, b, ip) if "nets" in changes else had
+    for key in had:
+        if key not in need:
+            cmds.append(("delete", *key, None, None))
+    for key, o in need.items():
+        flat = {k: " ".join(v) if isinstance(v, list) else v for k, v in o.items()}
+        if had.get(key) == flat:
+            continue
+        if key in had:
+            cmds.append(("delete", *key, None, None))
+        cmds.append(("set", *key, None, o[".type"]))
+        for k, v in o.items():
+            if k != ".type":
+                cmds.extend([("add_list", *key, k, i) for i in v] if isinstance(v, list) else [("set", *key, k, v)])
 
     new = simulate(uci, cmds)
     after = fields(new)
@@ -540,31 +743,44 @@ def plan(out, changes, check_ssid, check_psk, host_re, timezones):
         if after["width" + x] == "40" and after["channel" + x] == "165":
             raise Invalid("el canal 165 solo admite 20 MHz")
         names = [v["ssid"] for v in new["wireless"].values() if v.get(".type") == "wifi-iface" and name in v.get("device", "").split() and v.get("disabled") != "1"]
+        if len(names) > 8:
+            raise Invalid(f"demasiadas redes en {live[name]['band_name']}")
         if len(names) != len(set(names)):
             raise Invalid(f"hay dos redes encendidas con el mismo nombre en {live[name]['band_name']}")
-    return cmds, after, sorted({f"{c[1]}.{c[2]}" + (f".{c[3]}" if c[3] else "") for c in cmds})
+    return cmds, {"fields": without_ids(after), "own": own(new)}, sorted({f"{c[1]}.{c[2]}" + (f".{c[3]}" if c[3] else "") for c in cmds})
 
 
-def apply_cmd(token, led, pw_hash=None):
-    """Orden que aplica por stdin las órdenes uci. token (hexadecimal) distingue este cambio de otros."""
-    d = f"/tmp/uapman.{token}"
+def apply_cmd(token, led, pw_hash=None, packages=("wireless", "system")):
+    """Orden que aplica por stdin las órdenes uci. token (hexadecimal) distingue este cambio de otros. packages: lo que se cambia."""
+    d, files = f"/tmp/uapman.{token}", [p for p in PACKAGES if p in packages]
+    each = lambda fmt, sep: sep.join(fmt.format(p) for p in files)
     led_do = (f"L=/sys/class/leds/{shlex.quote(led)}; echo none > $L/trigger; "
               "if [ -n \"$(uci -q get system.uapman_led.sysfs)\" ]; then echo 0; else echo 255; fi > $L/brightness; ") if led else ""
-    reload_ = f"/etc/init.d/system reload; /etc/init.d/sysntpd reload; {led_do}wifi reload; "
-    restore = (f"mv {d}/pending {d}/reverted || exit 0; cp -p {d}/wireless {d}/system /etc/config/; "
+    net = {"network", "firewall", "dhcp"} & set(files)
+    reload_ = f"/etc/init.d/system reload; /etc/init.d/sysntpd reload; {led_do}"
+    if "system" in files:   # el envío de registros solo se reinicia si cambia: al hacerlo se pierden los que guarda el AP
+        reload_ += (f"L=$(uci show system | grep '\\.log_'); [ \"$L\" = \"$(cat {d}/log)\" ] || {{ /etc/init.d/log restart; "
+                    f"echo \"$L\" > {d}/log; }}; ")
+    if net:
+        reload_ += "/etc/init.d/network reload; sleep 3; /etc/init.d/firewall restart; /etc/init.d/dnsmasq restart; "
+    reload_ += "wifi reload; "
+    restore = (f"mv {d}/pending {d}/reverted || exit 0; cp -p {each(d + '/{}', ' ')} /etc/config/; "
                + (f"cat {d}/shadow > /etc/shadow; " if pw_hash else "")
-               + f"rm -f {d}/wireless {d}/system {d}/shadow {d}/batch; sync; {reload_}")
+               + f"rm -f {each(d + '/{}', ' ')} {d}/shadow {d}/batch; sync; {reload_}")
+    # Si cambia la red, esta conexión puede cortarse: se contesta antes de recargar
+    go = f"( trap '' HUP; sleep 1; {reload_}) >/dev/null 2>&1 </dev/null & echo APLICADO; " if net else f"( {reload_}) >/dev/null 2>&1; echo APLICADO; "
     return (f"ls /tmp/uapman.*/pending >/dev/null 2>&1 && {{ echo OCUPADO; exit 0; }}; "
-            "[ -z \"$(uci changes wireless; uci changes system)\" ] || { echo SUCIO; exit 0; }; "
-            f"rm -rf /tmp/uapman.*; umask 077; mkdir {d} && cp -p /etc/config/wireless /etc/config/system "
+            f"[ -z \"$({each('uci changes {}', '; ')})\" ] || {{ echo SUCIO; exit 0; }}; "
+            f"rm -rf /tmp/uapman.*; umask 077; mkdir {d} && cp -p {each('/etc/config/{}', ' ')} "
             + ("/etc/shadow " if pw_hash else "") + f"{d}/ && cat > {d}/batch && touch {d}/pending || {{ echo FALLO; exit 0; }}; "
+            f"uci show system | grep '\\.log_' > {d}/log; "
             f"cat > {d}/restore <<'FIN_UAPMAN'\n{restore}\nFIN_UAPMAN\n"
             f"( trap '' HUP; sleep {REVERT_AFTER}; sh {d}/restore ) >/dev/null 2>&1 </dev/null &\n"
-            f"if E=$(uci batch < {d}/batch 2>&1) && [ -z \"$E\" ] && uci commit wireless && uci commit system"
+            f"if E=$(uci batch < {d}/batch 2>&1) && [ -z \"$E\" ] && {each('uci commit {}', ' && ')}"
             + (f" && awk -F: -v OFS=: -v h={shlex.quote(pw_hash)} '$1==\"root\"{{$2=h}}1' {d}/shadow > {d}/shadow.new"
                f" && grep -q '^root:.' {d}/shadow.new && cat {d}/shadow.new > /etc/shadow && rm {d}/shadow.new" if pw_hash else "")
-            + f"; then ( {reload_}) >/dev/null 2>&1; echo APLICADO; "
-            f"else uci revert wireless; uci revert system; sh {d}/restore >/dev/null 2>&1; rm -rf {d}; echo FALLO; echo \"$E\"; fi")
+            + f"; then {go}"
+            f"else {each('uci revert {}', '; ')}; sh {d}/restore >/dev/null 2>&1; rm -rf {d}; echo FALLO; echo \"$E\"; fi")
 
 
 def confirm_cmd(token):
@@ -577,7 +793,15 @@ def outcome(out, token, want):
     b, ap, _ = read(out)
     if f"/tmp/uapman.{token}/reverted" in b.get("change", ""):
         return "reverted"
-    if fields(uci_dict(b.get("uci", ""))) != want:
+    uci = config(out)
+    if without_ids(fields(uci)) != want["fields"] or own(uci) != want["own"]:
+        return "wait"
+    ifaces = {i.get("interface"): i for i in js(b.get("ifaces")).get("interface") or []}
+    if any(not ifaces.get(k, {}).get("up") for (p, k), v in want["own"].items() if v[".type"] == "interface"):
+        return "wait"
+    if ("network", GUEST) in want["own"] and not {"dns", "filter"} <= set(b.get("services", "").split()):
+        return "wait"   # sin el filtro, los invitados verían la red de casa
+    if want["fields"]["ipmode"] == "static" and want["fields"]["ip"] not in [a.get("address") for a in ifaces.get("lan", {}).get("ipv4-address") or []]:
         return "wait"
     for r in ap["radios"]:
         if r["pending"]:
@@ -602,3 +826,29 @@ def locate_cmd(led, on):
         return base + "echo timer > $L/trigger && echo 150 > $L/delay_on && echo 150 > $L/delay_off && echo HECHO"
     return (base + "echo none > $L/trigger; if [ -n \"$(uci -q get system.uapman_led.sysfs)\" ]; then echo 0; else echo 255; fi "
             "> $L/brightness && echo HECHO")
+
+
+# ---------- redes vecinas ----------
+SCAN_CMD = ("{ echo @@openwrt; for h in $(ubus list 'hostapd.*'); do i=${h#hostapd.}; p=${i%%-*}; case \" $D \" in *\" $p \"*) continue;; esac; "
+            "D=\"$D $p\"; echo \"@@if $i scan\"; ubus -t 40 call iwinfo scan \"{\\\"device\\\":\\\"$i\\\"}\"; done; } 2>/dev/null; true")
+
+
+def scan(out):
+    """Redes a la vista, con los mismos datos que da un AP de Ubiquiti y la banda."""
+    nets = []
+    for x in blocks(out)["if"].values():
+        for n in js(x.get("scan")).get("results") or []:
+            ch, mhz, ht, vht = integer(n.get("channel")), integer(n.get("mhz")), n.get("ht_operation") or {}, n.get("vht_operation") or {}
+            if not ch or not mhz:
+                continue
+            side = {"above": 2, "below": -2}.get(ht.get("secondary_channel_offset"), 0)
+            bw, centre = (40, ch + side) if side else (20, ch)
+            if integer(vht.get("channel_width")) in (80, 160, 8080) and integer(vht.get("center_freq_1")):
+                bw, centre = 80 if vht["channel_width"] != 160 else 160, vht["center_freq_1"]
+            enc = n.get("encryption") or {}
+            wpa = "/".join("WPA" if v == 1 else f"WPA{v}" for v in enc.get("wpa") or [])
+            ciphers = "/".join({"ccmp": "AES/CCMP"}.get(c, str(c).upper()) for c in enc.get("ciphers") or [])
+            sec = "" if not enc.get("enabled") else f"{wpa} ({ciphers})" if wpa else "WEP"
+            nets.append({"essid": n.get("ssid") or "", "bssid": str(n.get("bssid") or "").lower(), "channel": ch, "centre": centre, "bw": bw,
+                         "signal": integer(n.get("signal")), "security": sec, "serial": "", "model": "", "band": band_of(mhz)})
+    return nets

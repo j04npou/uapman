@@ -61,7 +61,6 @@ def demo_mod():
 
 
 owrt = load_mod("openwrt")   # los AP con OpenWrt: qué se les pide y cómo se interpreta
-OWRT_MSG = "Este AP lleva OpenWrt: esta acción aún no está disponible."
 DEFAULT_CREDS = ("ubnt", "ubnt")
 CREDS = {}  # ip -> (usuario, contraseña) introducidas a mano en esta sesión (tienen prioridad)
 INV_DIR = os.path.join(STATE, "aps")  # inventario: un JSON por AP, nombre = MAC
@@ -690,13 +689,18 @@ def show_field(k, v):
     return v
 
 
+def same_field(k, v):
+    """Para comparar: en OpenWrt el nombre interno de una red puede cambiar al borrar otra."""
+    return [{a: b for a, b in x.items() if a != "id"} for x in v] if k == "nets" and v else v
+
+
 def drift(e, cfg_text, mgmt_text="", active=None):
     """Diferencias entre la configuración guardada en el inventario y la activa del AP."""
     d = cfg_dict(cfg_text)
     saved, active = e.get("desired") or {}, active or fields_from_cfg(d, cfg_dict(mgmt_text))
     diffs = [{"field": k, "label": label, "saved": show_field(k, saved.get(k)),
               "active": show_field(k, active.get(k))}
-             for k, label in FIELDS + FIELDS_OWRT if k in saved and saved[k] != active.get(k)]
+             for k, label in FIELDS + FIELDS_OWRT if k in saved and same_field(k, saved[k]) != same_field(k, active.get(k))]
     for x in diffs:
         if x["field"] == "psk":
             x["active"] += " (distinta)"
@@ -729,10 +733,7 @@ def owrt_info(ip, out, save=False):
     if not info["mac"]:
         raise APError("no se pudo identificar el AP")
     info["syslog_self"] = {"ip": own_ip_for(ip), "port": str(SYSLOG_PORT)}
-    text = owrt.blocks(out).get("uci", "")
-    # la comparación técnica no mira la red: ahí uapman no cambia nada
-    info["inv"] = inv_seen_owrt(ip, info, owrt.fields(owrt.uci_dict(text)),
-                                "\n".join(x for x in text.splitlines() if not x.startswith("network.")), save)
+    info["inv"] = inv_seen_owrt(ip, info, owrt.fields(owrt.config(out)), owrt.technical(out), save)
     return info
 
 
@@ -760,12 +761,6 @@ def inv_seen_owrt(ip, info, active, cfg_text, save):
 def is_owrt(ip="", mac=""):
     e = inv_load(mac or IP_MAC.get(ip, ""))
     return bool(e) and e.get("platform") == "openwrt"
-
-
-def only_ubnt(ip="", mac=""):
-    """Antes de lo que solo existe para el firmware de Ubiquiti."""
-    if is_owrt(ip, mac):
-        raise APError(OWRT_MSG)
 
 
 # ---------- cambios en los AP con OpenWrt ----------
@@ -800,13 +795,19 @@ def owrt_apply(ip, changes):
         if not owrt.is_openwrt(out) or owrt.read(out)[1]["mac"] != IP_MAC.get(ip):
             raise APError("en esa IP ya no responde el mismo AP: pulsa «Buscar APs»")
         try:
-            cmds, want, changed = owrt.plan(out, changes, check_ssid, check_psk, HOST_RE, TIMEZONES)
+            cmds, want, changed = owrt.plan(out, changes, check_ssid, check_psk, HOST_RE, TIMEZONES, ip)
         except owrt.Invalid as e:
             raise APError(str(e))
         if pw_hash:
             changed.append("password")
         if not changed:
             return {"changed": [], "info": ap_info(ip)}
+        packages = {c[1] for c in cmds} | {"wireless", "system"}
+        new_ip = want["fields"]["ip"] if "network.lan.ipaddr" in changed and want["fields"]["ip"] != ip else None
+        if new_ip:
+            subprocess.run(["ping", "-c1", "-W1", new_ip], capture_output=True)
+            if neigh_map().get(new_ip, IP_MAC[ip]) != IP_MAC[ip]:
+                raise APError(f"la IP {new_ip} ya la usa otro equipo de la red")
         rc, cfg, err = ssh(ip, owrt.BACKUP_CMD)
         if rc != 0 or "config wifi-device" not in cfg:
             raise APError("no se pudo hacer la copia de la configuración: no se ha cambiado nada")
@@ -817,9 +818,10 @@ def owrt_apply(ip, changes):
             f.write(cfg)
         token, old = secrets.token_hex(8), creds_for(ip)
         # Se anota antes de enviarlo: si la conexión se corta a medias, el cambio puede haberse hecho igual.
-        OWRT_PENDING[ip] = {"token": token, "want": want, "t": time.time(), "old": old if pw_hash else None, "save": bool(cmds)}
+        OWRT_PENDING[ip] = {"token": token, "want": want, "t": time.time(), "old": old if pw_hash else None, "save": bool(cmds),
+                            "mac": IP_MAC[ip], "new_ip": new_ip, "moves": "network.lan.proto" in changed or bool(new_ip), "searched": 0}
         try:
-            rc, out, err = ssh(ip, owrt.apply_cmd(token, owrt.read(out)[1]["led_name"], pw_hash),
+            rc, out, err = ssh(ip, owrt.apply_cmd(token, owrt.read(out)[1]["led_name"], pw_hash, packages),
                                stdin=owrt.render(cmds).encode(), timeout=40)
         except APError as e:
             if str(e) in ("auth", "sin conexión SSH"):
@@ -841,6 +843,30 @@ def owrt_apply(ip, changes):
         OWRT_LOCK.release()
 
 
+def owrt_where(ip, p):
+    """IP en la que está ahora un AP al que se le ha cambiado la dirección (None = aún no aparece). Solo valen las que
+    responden con su MAC: así las credenciales no llegan a otro equipo."""
+    if not p["moves"]:
+        return ip
+    def here():
+        seen = [i for i, m in neigh_map().items() if m == p["mac"]]
+        tries = list(dict.fromkeys([x for x in (p["new_ip"], *seen, ip) if x]))
+        for x in tries:
+            subprocess.run(["ping", "-c1", "-W1", x], capture_output=True)
+        neigh = neigh_map()
+        return next((x for x in tries if neigh.get(x) == p["mac"]
+                     and subprocess.run(["ping", "-c1", "-W1", x], capture_output=True).returncode == 0), None)
+    at = here()
+    if not at and not p["new_ip"] and time.time() - p["t"] > 15 and time.time() - p["searched"] > 30:
+        p["searched"] = time.time()   # por DHCP puede tener cualquier dirección
+        for net in scan_targets()[0]:
+            subprocess.run(["nmap", "-sn", "-n", net], capture_output=True, timeout=60)
+        at = here()
+    if at and at != ip:
+        CREDS[at], IP_MAC[at] = creds_for(ip), p["mac"]
+    return at
+
+
 def owrt_verify(ip):
     """Un intento de comprobar el cambio en curso. Estados: down, mismatch, ok y reverted (el AP lo ha deshecho)."""
     p = OWRT_PENDING.get(ip)
@@ -849,32 +875,35 @@ def owrt_verify(ip):
     age = time.time() - p["t"]
     if age < 6:   # que a la WiFi le dé tiempo a recargarse: justo después aún puede verse la de antes
         return {"state": "down"}
+    at = owrt_where(ip, p)
+    if not at:
+        return {"state": "down"}
     try:
-        rc, out, err = ssh(ip, owrt.INFO_CMD, timeout=15)
+        rc, out, err = ssh(at, owrt.INFO_CMD, timeout=15)
     except APError:
         if p["old"] and age > owrt.REVERT_AFTER + 10:
             CREDS[ip], p["old"] = p["old"], None   # la contraseña nueva no sirve: el AP habrá vuelto a la anterior
         return {"state": "down"}
-    if not owrt.is_openwrt(out):
+    if not owrt.is_openwrt(out) or owrt.read(out)[1]["mac"] != p["mac"]:
         return {"state": "down"}
     st = owrt.outcome(out, p["token"], p["want"])
     if st == "wait":
         if age > owrt.REVERT_AFTER + 40:
             OWRT_PENDING.pop(ip, None)
-            return {"state": "reverted", "info": ap_info(ip)}
+            return {"state": "reverted", "info": ap_info(at)}
         return {"state": "mismatch"}
-    if st == "ok" and "CONFIRMADO" in ssh(ip, owrt.confirm_cmd(p["token"]), timeout=15)[1]:
+    if st == "ok" and "CONFIRMADO" in ssh(at, owrt.confirm_cmd(p["token"]), timeout=15)[1]:
         OWRT_PENDING.pop(ip, None)
-        return {"state": "ok", "info": owrt_info(ip, out, p["save"])}   # y guarda las credenciales nuevas en el inventario
+        return {"state": "ok", "info": owrt_info(at, out, p["save"])}   # y guarda las credenciales nuevas en el inventario
     if st == "ok":
         if age < owrt.REVERT_AFTER + 40:
             return {"state": "mismatch"}   # justo se estaba deshaciendo, o el AP se ha reiniciado entretanto
         OWRT_PENDING.pop(ip, None)
-        return {"state": "ok", "info": owrt_info(ip, out, p["save"])}   # se reinició: ya no hay temporizador y conserva lo nuevo
+        return {"state": "ok", "info": owrt_info(at, out, p["save"])}   # se reinició: ya no hay temporizador y conserva lo nuevo
     OWRT_PENDING.pop(ip, None)
     if p["old"]:
         CREDS[ip] = p["old"]
-    return {"state": "reverted", "info": ap_info(ip)}
+    return {"state": "reverted", "info": ap_info(at)}
 
 
 def owrt_adopt(ip):
@@ -889,7 +918,7 @@ def owrt_apply_saved(ip):
     out = ssh(ip, owrt.INFO_CMD)[1]
     if not e or not e.get("desired") or not owrt.is_openwrt(out):
         raise APError("este AP no tiene configuración guardada")
-    want, now = e["desired"], owrt.fields(owrt.uci_dict(owrt.blocks(out).get("uci", "")))
+    want, now = e["desired"], owrt.fields(owrt.config(out))
     return owrt_apply(ip, {k: v for k, v in want.items() if k in now and now[k] != v})
 
 
@@ -1256,7 +1285,8 @@ def parse_syslog(raw):
     h = LOG_HEAD_MAC.search(head)
     if h:
         mac = ":".join(h[1][i:i + 2] for i in range(0, 12, 2))
-    elif head:          # sin la cabecera de Ubiquiti: lo que parecía cabecera es el proceso
+    elif head:          # sin la cabecera de Ubiquiti: lo que parecía cabecera es el proceso (OpenWrt pone antes el nombre del AP)
+        head = re.sub(r"^[\w.-]+ (?=[\w./-]+(\[\d+\])?$)", "", head)
         body = f"{head}: {body}"
     body = re.sub(r"^[:\s]+", "", body)    # mcad, wevent… escriben «: mcad[1195]: texto»
     p = LOG_PROC.fullmatch(body)
@@ -2052,53 +2082,87 @@ SCAN_LOCK = threading.Lock()
 CHANNELS_24 = list(range(1, 14))  # España/UE: 1-13
 
 
-def channel_report(networks, own_channel, own_serial):
-    """Interferencia estimada por canal (2,4 GHz): suma de la potencia de las redes que se solapan con
-    cada canal, ponderada por cuánto se solapan. Los canales que no se pisan entre sí son 1, 6 y 11."""
+def channel_report(networks, own_channel, own_serial, options=None, width=20):
+    """Interferencia estimada por canal (por omisión, en 2,4 GHz): suma de la potencia de las redes que se solapan con
+    cada canal, ponderada por cuánto se solapan. Los canales que no se pisan entre sí son 1, 6 y 11.
+    options: canales de otra banda, [{"channel", "dfs"}]; se recomienda uno que no sea de radar."""
     others = [n for n in networks if n.get("serial", "").upper() != own_serial]
     per = []
-    for c in CHANNELS_24:
+    for c in [o["channel"] for o in options] if options else CHANNELS_24:
         mw, hits = 0.0, []
-        for n in others:
+        # con 40 MHz en 5 GHz se ocupan dos canales: cuentan las redes de los dos
+        first = 149 if c >= 149 else 36
+        pair = [first + (c - first) // 8 * 8 + x for x in (0, 4)] if options and width >= 40 and c != 165 else [c]
+        for n, c_ in [(n, x) for n in others for x in pair]:
             centre = n.get("centre") or n.get("channel")
-            half = 4 if (n.get("bw") or 20) >= 40 else 2   # semiancho en canales (5 MHz por canal)
-            gap = abs(c - centre)
+            half = {40: 4, 80: 8, 160: 16}.get(n.get("bw"), 2)   # semiancho en canales (5 MHz por canal)
+            gap = abs(c_ - centre)
             if gap >= half + 2.5:
                 continue
             factor = 1.0 if gap <= half - 2 else max(0.0, (half + 2.5 - gap) / 4.5)
             if n.get("signal") is not None:
                 mw += factor * 10 ** (n["signal"] / 10)
-                if n.get("channel") == c:
+                if n.get("channel") == c and n not in hits:
                     hits.append(n)
         per.append({"channel": c, "interference": round(10 * math.log10(mw), 1) if mw > 0 else None,
                     "networks": len(hits)})
     score = {p["channel"]: (p["interference"] if p["interference"] is not None else -100) for p in per}
-    best = min((1, 6, 11), key=lambda c: (score[c], c != own_channel))
+    best = min([o["channel"] for o in options if not o["dfs"]] or list(score) if options else (1, 6, 11), key=lambda c: (score[c], c != own_channel))
     return {"channels": per, "recommended": best, "current": own_channel,
             "gain_db": round(score.get(own_channel, -100) - score[best], 1) if own_channel in score else None}
 
 
 def neighbors_for(e):
+    """Una entrada por AP; con OpenWrt, una por banda."""
     try:
         with open(os.path.join(SCAN_DIR, e["mac"].replace(":", "-") + ".json")) as f:
             scan = json.load(f)
     except (OSError, ValueError):
         scan = None
-    last = LAST.get(e["mac"])
+    last, ow = LAST.get(e["mac"]), e.get("platform") == "openwrt"
+    if scan and ow != ("bands" in scan):   # escaneado con el otro firmware
+        scan = None
     channel = last["ap"]["channel"] if last else (scan or {}).get("channel")
-    out = {"mac": e["mac"], "name": ap_label(e), "online": bool(last), "channel": channel, "scan": None,
-           "auto": str((e.get("desired") or {}).get("channel", "")) == "0"}  # canal automático en su configuración
-    if scan:
-        serial = e["mac"].replace(":", "").upper()
-        out["scan"] = {"ts": scan["ts"], "networks": scan["networks"],
-                       **channel_report(scan["networks"], channel, serial)}
+    want = e.get("desired") or {}
+    base = {"mac": e["mac"], "name": ap_label(e), "platform": e.get("platform", "ubnt"), "online": bool(last), "channel": channel, "scan": None,
+            "sfx": "", "auto": str(want.get("channel", "")) == "0"}  # canal automático en su configuración
+    if not scan:
+        return [base]
+    if not ow:
+        base["scan"] = {"ts": scan["ts"], "networks": scan["networks"],
+                        **channel_report(scan["networks"], channel, e["mac"].replace(":", "").upper())}
+        return [base]
+    now = {r["band"]: r["channel"] for r in last["ap"].get("radios") or []} if last else {}
+    macs, out = [x["mac"].split(":") for x in inv_all()], []
+    def ours(bssid):   # cada red de un AP usa su MAC con el primer o el último byte cambiado
+        b = bssid.split(":")
+        return any(b[1:5] == m[1:5] and abs(int(b[5], 16) - int(m[5], 16)) < 8 for m in macs) if MAC_RE.fullmatch(bssid) else False
+    for x in scan["bands"]:
+        ch = now.get(x["band_name"], channel if len(scan["bands"]) == 1 and last else x["channel"])
+        nets = [{**n, "own": ours(n["bssid"])} for n in scan["networks"] if n["band"] == x["band"]]
+        rep = channel_report(nets, ch, "-", None if x["band"] == "2g" else x["channels"], x["width"])
+        out.append({**base, "sfx": x["sfx"], "band": x["band"], "channel": ch, "auto": str(want.get("channel" + x["sfx"], "")) == "0",
+                    "band_name": x["band_name"] if len(scan["bands"]) > 1 else "", "scan": {"ts": scan["ts"], "networks": nets, **rep}})
     return out
 
 
 def stats_neighbors():
-    entries = inv_all()   # con OpenWrt aún no hay escaneo
-    return {"aps": [neighbors_for(e) for e in entries if e.get("platform") != "openwrt"],
-            "without": [ap_label(e) for e in entries if e.get("platform") == "openwrt"]}
+    return {"aps": [x for e in inv_all() for x in neighbors_for(e)]}
+
+
+def scan_openwrt(ip, mac):
+    """Con OpenWrt el AP escucha las demás redes sin echar a sus clientes, aunque unos segundos irán más lentos."""
+    info = owrt.summarize(ip, "", ssh(ip, owrt.INFO_CMD)[1])
+    if info["mac"] != mac:
+        raise APError("en esa IP responde otro AP")
+    bands = [{"band": r["band"], "band_name": r["band_name"], "sfx": r["sfx"], "channel": r["channel"], "channels": r["channels"],
+              "width": int(r["width"] or 20)} for r in info["radios"] if r["up"]]
+    if not bands:
+        raise APError("la WiFi del AP está apagada: enciéndela para poder escanear")
+    nets = owrt.scan(ssh(ip, owrt.SCAN_CMD, timeout=100)[1])
+    if not nets:
+        raise APError("el escaneo no ha encontrado ninguna red; vuelve a intentarlo")
+    return {"bands": bands, "networks": nets}
 
 
 def run_scan(mac):
@@ -2106,11 +2170,11 @@ def run_scan(mac):
     e = inv_load(mac)
     if not e:
         raise APError("ese AP no está en el inventario")
-    only_ubnt(mac=mac)
     last = LAST.get(mac)
     ip = last["ap"]["ip"] if last else None
     if not ip:
         raise APError("el AP no está en línea")
+    ow = e.get("platform") == "openwrt"
     radio = last["ap"].get("radio", "wifi0")
     if not re.fullmatch(r"wifi\d", radio):
         raise APError("radio desconocida")
@@ -2122,13 +2186,16 @@ def run_scan(mac):
         finally:
             SCAN_LOCK.release()
     try:
-        rc, out, err = ssh(ip, f"{SYSWRAPPER} scan_radio {radio} >/dev/null 2>&1; sleep 1; mca-dump", timeout=60)
+        if ow:
+            found = scan_openwrt(ip, mac)
+            nets = found["networks"]
+        rc, out, err = (0, "{}", "") if ow else ssh(ip, f"{SYSWRAPPER} scan_radio {radio} >/dev/null 2>&1; sleep 1; mca-dump", timeout=60)
         d = json.loads(out)
         if d.get("mac", mac).lower() != mac:
             raise APError("en esa IP responde otro AP")
         rt = next((r for r in d.get("radio_table", []) if r.get("name") == radio), {})
         own = {v.get("bssid", "").lower() for v in d.get("vap_table", [])}
-        nets = []
+        nets = nets if ow else []
         for n in rt.get("scan_table", []):
             if n.get("bssid", "").lower() in own:
                 continue
@@ -2142,7 +2209,8 @@ def run_scan(mac):
         path = os.path.join(SCAN_DIR, mac.replace(":", "-") + ".json")
         fd = os.open(path + ".tmp", os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
         with os.fdopen(fd, "w") as f:
-            json.dump({"ts": int(time.time()), "channel": last["ap"]["channel"], "networks": nets}, f)
+            json.dump({"ts": int(time.time()), "channel": last["ap"]["channel"], "networks": nets,
+                       **({"bands": found["bands"]} if ow else {})}, f)
         os.replace(path + ".tmp", path)
     except ValueError:
         raise APError("el AP no devolvió el resultado del escaneo")
@@ -2508,7 +2576,8 @@ class Handler(BaseHTTPRequestHandler):
                 mac = str(data.get("mac") or "").lower()
                 if not MAC_RE.fullmatch(mac):
                     raise APError("petición no válida")
-                return self.send_json(run_scan(mac))
+                run_scan(mac)
+                return self.send_json({"aps": neighbors_for(inv_load(mac))})
             if path == "/api/inventory/forget" and not DEMO:
                 return self.send_json(inv_forget(str(data.get("mac") or "").lower()))
             if DEMO and path in ("/api/inventory/forget", "/api/inventory/adopt", "/api/inventory/apply-saved",
