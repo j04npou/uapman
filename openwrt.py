@@ -25,15 +25,25 @@ _STATS = ("echo \"@@if $i clients\"; ubus call $h get_clients; "
 # Lo que admite cada radio (también apagada), el LED de estado, si hay un cambio a medio confirmar y cómo está la red del AP
 _CAPS = ("echo @@uci2; uci -X show firewall; uci -X show dhcp; echo @@ifaces; ubus call network.interface dump; "
          "echo @@services; for s in firewall dnsmasq; do /etc/init.d/$s enabled && echo $s; done; "
-         "pgrep dnsmasq >/dev/null && echo dns; nft list chain inet fw4 forward_uinvitados | grep -q 192.168.0.0 && echo filter; "
+         "pgrep -f 'dnsmasq[.]conf' >/dev/null && echo dns; nft list chain inet fw4 forward_uinvitados | grep -q 192.168.0.0 && echo filter; "
          "echo @@switch; uci -q get network.@switch_vlan[0].device >/dev/null && swconfig dev switch0 help | head -n 1; "
          "for r in $(uci -q show wireless | sed -n 's/^wireless\\.\\([^.=]*\\)=wifi-device$/\\1/p'); do "
          "for w in info freqlist txpowerlist; do echo \"@@if $r cap_$w\"; ubus call iwinfo $w \"{\\\"device\\\":\\\"$r\\\"}\"; done; done; "
          "echo @@led; [ -f /lib/functions/leds.sh ] && ( . /lib/functions/leds.sh; get_dt_led running ); "
          "echo @@led_off; uci -q get system.uapman_led.sysfs; "
          "echo @@change; ls -d /tmp/uapman.*/pending /tmp/uapman.*/reverted; ")
+# Nombres de los clientes: los dicen al pedir su IP, y esas peticiones llegan a todos los AP. Las apunta el dnsmasq que ya trae
+# OpenWrt, en un proceso aparte que solo vive en memoria: con ese rango (de una red que no existe) y dhcp-ignore no contesta a
+# nadie. Si uapman deja de leerlo, se cierra solo al llenar 256 KB (ulimit). No se arranca si el propio AP reparte las IP de la LAN.
+_NAMES = ("D=/tmp/uapman-dhcp; echo @@dhcp; if [ \"$(uci -q get dhcp.lan.ignore)\" = 1 ] || ! uci -q get dhcp.lan >/dev/null; then "
+          "P=$(pgrep -f 'dumpfile=/tmp/uapman[-]dhcp'); "
+          "[ -n \"$P\" ] && [ $(wc -c < $D) -gt 24 ] && { kill $P; P=; }; "   # 24: la cabecera; hay peticiones que leer
+          "[ -z \"$P\" ] && { [ -s $D ] && { hexdump -ve '1/1 \"%02x\"' $D | head -c 200000; echo; }; rm -f $D; "
+          "( ulimit -f 512; exec dnsmasq -k --conf-file=/dev/null --port=0 --interface=br-lan --bind-interfaces "
+          "--dhcp-range=192.0.2.0,static --dhcp-ignore=tag:!nadie --dhcp-leasefile=/dev/null --pid-file= --dumpfile=$D "
+          "--dumpmask=0x1000 --log-facility=- ) >/dev/null 2>&1 </dev/null & }; fi; ")
 INFO_CMD = "{ " + _BASE + _CAPS + _IFACES % "" + "} 2>/dev/null; true"
-STATS_CMD = ("{ " + _BASE + "echo @@cpu; head -n 1 /proc/stat; echo @@hosts; ubus call luci-rpc getHostHints; echo @@names; head -c 20000 /tmp/uapman-names; "
+STATS_CMD = ("{ " + _BASE + "echo @@cpu; head -n 1 /proc/stat; echo @@hosts; ubus call luci-rpc getHostHints; " + _NAMES
              + _IFACES % _STATS + "} 2>/dev/null; true")
 BACKUP_CMD = "uci export"
 
@@ -305,6 +315,30 @@ def ratio(key, part, total):
     return round(min(100.0, 100 * (part - old[0]) / (total - old[1])), 1)
 
 
+def dhcp_names(text):
+    """{mac: nombre} de las peticiones DHCP que ha apuntado el AP (en hexadecimal). Vienen de la red: nada se da por bueno."""
+    try:
+        d = bytes.fromhex(text.strip()[:len(text.strip()) // 2 * 2])
+    except ValueError:
+        return {}
+    names, at = {}, d.find(b"\x63\x82\x53\x63")   # la marca que precede a las opciones, a 236 bytes del principio
+    while at >= 0:
+        head, i = d[at - 236:at] if at >= 236 else b"", at + 4
+        at = d.find(b"\x63\x82\x53\x63", i)
+        if head[:3] != b"\1\1\6":   # petición de un equipo con dirección Ethernet
+            continue
+        while i + 1 < len(d) and d[i] != 255:
+            if d[i] == 0:
+                i += 1
+                continue
+            if d[i] == 12:
+                name = re.sub(r"[^\w. -]", "", d[i + 2:i + 2 + d[i + 1]].decode("utf-8", "ignore")).strip()[:63]
+                if name:
+                    names[":".join(f"{x:02x}" for x in head[28:34])] = name
+            i += 2 + d[i + 1]
+    return names
+
+
 def quality(key, signal, tx):
     """Satisfacción estimada de un cliente, de 0 a 100. OpenWrt no la calcula y la fórmula de Ubiquiti no es pública: aquí sale
     de la señal, y baja si el AP tiene que repetir muchos envíos o los pierde. Repeticiones y pérdidas, desde la lectura anterior."""
@@ -361,7 +395,7 @@ def stats(out):
                     "tx_bytes": first(xb.get("tx"), ctx.get("bytes")), "rx_bytes": first(xb.get("rx"), crx.get("bytes")),
                     "uptime": integer(c.get("connected_time")),
                     "satisfaction": quality((mac, r["name"], cm), integer(c.get("signal")), ctx)})
-    names = dict(m.groups() for m in map(re.compile(r"([0-9a-f]{2}(?::[0-9a-f]{2}){5}) ([\w. -]{1,63})").fullmatch, b.get("names", "").splitlines()) if m)
+    names = dhcp_names(b.get("dhcp", ""))
     cpu = [int(x) for x in b.get("cpu", "").split()[1:9] if x.isdigit()]   # user nice system idle iowait irq softirq steal
     mem = info.get("memory") or {}
     total, free = mem.get("total"), mem.get("available", mem.get("free"))
@@ -851,20 +885,6 @@ def locate_cmd(led, on):
         return base + "echo timer > $L/trigger && echo 150 > $L/delay_on && echo 150 > $L/delay_off && echo HECHO"
     return (base + "echo none > $L/trigger; if [ -n \"$(uci -q get system.uapman_led.sysfs)\" ]; then echo 0; else echo 255; fi "
             "> $L/brightness && echo HECHO")
-
-
-# ---------- nombres de los clientes ----------
-# nombres-dhcp.uc escucha en el AP las peticiones DHCP de toda la red y apunta los nombres. Necesita un paquete que OpenWrt no
-# trae, así que solo se instala a petición. Al actualizar OpenWrt hay que volver a instalarlo.
-_NAMES_BIN, _NAMES_INIT, _NAMES_PKG = "/usr/libexec/uapman-names.uc", "/etc/init.d/uapman-names", "ucode-mod-socket"
-NAMES_INSTALL = (f"set -e; cat > /tmp/un.uc; ucode -e 'require(\"socket\")' 2>/dev/null || {{ apk update >/dev/null 2>&1; apk add {_NAMES_PKG} >&2; }}; "
-                 f"mkdir -p /usr/libexec; mv /tmp/un.uc {_NAMES_BIN}; cat > {_NAMES_INIT} <<'FIN'\n"
-                 "#!/bin/sh /etc/rc.common\n# uapman: nombres de los clientes\nSTART=95\nUSE_PROCD=1\nstart_service() {\n\tprocd_open_instance\n"
-                 f"\tprocd_set_param command /usr/bin/ucode {_NAMES_BIN}\n\tprocd_set_param respawn 3600 30 0\n\tprocd_set_param stderr 1\n"
-                 "\tprocd_close_instance\n}\nFIN\n"
-                 f"chmod 755 {_NAMES_INIT}; {_NAMES_INIT} enable; {_NAMES_INIT} restart; sync; sleep 2; netstat -lnu | grep -q '255.255.255.255:67 ' && echo HECHO")
-NAMES_REMOVE = (f"[ -f {_NAMES_INIT} ] && {{ {_NAMES_INIT} stop; {_NAMES_INIT} disable; }}; rm -f {_NAMES_INIT} {_NAMES_BIN} /tmp/uapman-names; "
-                f"apk del {_NAMES_PKG} >&2; sync; echo HECHO")
 
 
 # ---------- redes vecinas ----------

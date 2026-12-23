@@ -21,11 +21,8 @@ Va por HTTP sin cifrar: está bien en casa, pero no lo expongas a Internet sin H
 ## AP con OpenWrt
 Además de los AP con el firmware de Ubiquiti, uapman gestiona los que llevan OpenWrt, en las mismas pantallas y con las mismas
 funciones. Diferencias: maneja las dos bandas, la red de invitados reparte sus propias direcciones (no se combina con VLAN), la
-satisfacción es una estimación de uapman (señal, reenvíos y pérdidas) y el AP no sabe el nombre de los clientes: se les pregunta
-por mDNS y, si no contestan, sale el fabricante o «MAC privada». Con un alias quedan identificados. Para tener los nombres automáticos, instala
-en uno de los AP (basta con uno en toda la red) lo que los lee de las peticiones DHCP; añade el paquete `ucode-mod-socket`:
-`docker exec uapman python3 server.py nombres-dhcp instalar IP` (y `quitar` para deshacerlo). Tras actualizar OpenWrt hay que
-repetirlo. Los cambios se aplican sin reiniciar y, si uapman no puede comprobarlos, el AP vuelve solo a lo
+satisfacción es una estimación de uapman (señal, reenvíos y pérdidas) y el
+nombre de un cliente nuevo sale cuando se conecta y pide su IP; hasta entonces se ve el fabricante o «MAC privada». Los cambios se aplican sin reiniciar y, si uapman no puede comprobarlos, el AP vuelve solo a lo
 anterior a los 2 minutos: no cierres la página mientras se comprueban.
 Al buscarlos aparecen como «Credenciales»: el usuario es `root` y la contraseña, la del AP.
 
