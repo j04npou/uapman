@@ -214,11 +214,7 @@ def ap_info(ip):
     if rc != 0:
         raise APError(err.strip() or "no se pudo leer la configuración (¿es un AP UniFi?)")
     if owrt.is_openwrt(out):
-        info = owrt.summarize(ip, creds_for(ip)[0], out)
-        if not info["mac"]:
-            raise APError("no se pudo identificar el AP")
-        inv_seen_owrt(ip, info)
-        return info
+        return owrt_info(ip, out)
     info = summarize(ip, out)
     if info["mac"]:
         parts = out.split("@@\n")
@@ -599,6 +595,9 @@ FIELDS = [("name", "Nombre del AP"), ("ssid", "Red WiFi (SSID)"), ("psk", "Contr
           ("dns1", "DNS 1"), ("dns2", "DNS 2"), ("tz", "Zona horaria"), ("ntp", "Servidor NTP"), ("led", "LED"),
           ("isolate", "Aislar clientes"), ("syslog_ip", "Syslog remoto"), ("syslog_port", "Puerto de syslog"),
           ("nets", "Redes adicionales")]
+# Solo en los AP con OpenWrt: la segunda banda y encender o apagar la red principal
+FIELDS_OWRT = [("on", "Red principal encendida")] + [(f"{k}_{b}", f"{t} ({n})") for b, n in (("5g", "5 GHz"), ("6g", "6 GHz"))
+                                                     for k, t in (("channel", "Canal"), ("width", "Ancho de canal"), ("txpower", "Potencia"))]
 
 
 def now_iso():
@@ -659,13 +658,17 @@ def fields_from_cfg(d, mgmt=None):
 
 
 def show_field(k, v):
+    k = re.sub(r"_[56]g$", "", k)
+    if v is None:
+        return "—"
     if k == "psk":
         return "●" * min(len(v), 12) if v else "(vacía)"
     if k == "nets":
         return "\n".join(x["ssid"] + " (" + ", ".join(
             ["abierta" if x["open"] else "WPA2"] + [t for c, t in (
                 (x["guest"], "invitados"), (x["isolate"] and not x["guest"], "aislada"), (x["hidden"], "oculta"),
-                (x["vlan"], f"VLAN {x['vlan']}")) if c]) + ")" for x in v or []) or "(ninguna)"
+                (x["vlan"], f"VLAN {x['vlan']}"), (not x.get("on", True), "apagada"),
+                (x.get("bands"), " y ".join(owrt.BANDS.get(b, b) for b in x.get("bands", [])))) if c]) + ")" for x in v or []) or "(ninguna)"
     if k == "syslog_ip":
         return v or "(desactivado)"
     if isinstance(v, bool):
@@ -687,13 +690,13 @@ def show_field(k, v):
     return v
 
 
-def drift(e, cfg_text, mgmt_text=""):
+def drift(e, cfg_text, mgmt_text="", active=None):
     """Diferencias entre la configuración guardada en el inventario y la activa del AP."""
     d = cfg_dict(cfg_text)
-    saved, active = e.get("desired") or {}, fields_from_cfg(d, cfg_dict(mgmt_text))
+    saved, active = e.get("desired") or {}, active or fields_from_cfg(d, cfg_dict(mgmt_text))
     diffs = [{"field": k, "label": label, "saved": show_field(k, saved.get(k)),
               "active": show_field(k, active.get(k))}
-             for k, label in FIELDS if k in saved and saved[k] != active[k]]
+             for k, label in FIELDS + FIELDS_OWRT if k in saved and saved[k] != active.get(k)]
     for x in diffs:
         if x["field"] == "psk":
             x["active"] += " (distinta)"
@@ -720,8 +723,21 @@ def inv_platform(e, now):
     e["platform"] = now
 
 
-def inv_seen_owrt(ip, info):
-    """Como inv_seen, para un AP con OpenWrt: de momento no hay configuración guardada con la que comparar."""
+def owrt_info(ip, out, save=False):
+    """ap_info de un AP con OpenWrt. save: lo que tiene ahora pasa a ser su configuración guardada."""
+    info = owrt.summarize(ip, creds_for(ip)[0], out)
+    if not info["mac"]:
+        raise APError("no se pudo identificar el AP")
+    info["syslog_self"] = {"ip": own_ip_for(ip), "port": str(SYSLOG_PORT)}
+    text = owrt.blocks(out).get("uci", "")
+    # la comparación técnica no mira la red: ahí uapman no cambia nada
+    info["inv"] = inv_seen_owrt(ip, info, owrt.fields(owrt.uci_dict(text)),
+                                "\n".join(x for x in text.splitlines() if not x.startswith("network.")), save)
+    return info
+
+
+def inv_seen_owrt(ip, info, active, cfg_text, save):
+    """Como inv_seen, para un AP con OpenWrt."""
     mac = info["mac"]
     IP_MAC[ip] = mac
     user, pw = creds_for(ip)
@@ -733,7 +749,12 @@ def inv_seen_owrt(ip, info):
         inv_platform(e, "openwrt")
         e.update(last_ip=ip, model=info["model"], board=info["board"], firmware=info["firmware"],
                  hostname=info["hostname"], last_seen=now_iso(), user=user, password=pw)
+        if save or "desired" not in e:
+            e.update(desired=active, system_cfg=cfg_text, updated=now_iso())
+        else:   # guardado con una versión anterior: completar los campos nuevos
+            e["desired"] = {**{k: v for k, v in active.items() if k not in e["desired"]}, **e["desired"]}
         inv_save(e)
+    return drift(e, cfg_text, active=active)
 
 
 def is_owrt(ip="", mac=""):
@@ -779,7 +800,7 @@ def owrt_apply(ip, changes):
         if not owrt.is_openwrt(out) or owrt.read(out)[1]["mac"] != IP_MAC.get(ip):
             raise APError("en esa IP ya no responde el mismo AP: pulsa «Buscar APs»")
         try:
-            cmds, want, changed = owrt.plan(out, changes, check_ssid, check_psk)
+            cmds, want, changed = owrt.plan(out, changes, check_ssid, check_psk, HOST_RE, TIMEZONES)
         except owrt.Invalid as e:
             raise APError(str(e))
         if pw_hash:
@@ -796,10 +817,10 @@ def owrt_apply(ip, changes):
             f.write(cfg)
         token, old = secrets.token_hex(8), creds_for(ip)
         # Se anota antes de enviarlo: si la conexión se corta a medias, el cambio puede haberse hecho igual.
-        OWRT_PENDING[ip] = {"token": token, "want": want, "t": time.time(), "old": old if pw_hash else None}
+        OWRT_PENDING[ip] = {"token": token, "want": want, "t": time.time(), "old": old if pw_hash else None, "save": bool(cmds)}
         try:
             rc, out, err = ssh(ip, owrt.apply_cmd(token, owrt.read(out)[1]["led_name"], pw_hash),
-                               stdin=("\n".join(cmds) + "\n").encode(), timeout=40)
+                               stdin=owrt.render(cmds).encode(), timeout=40)
         except APError as e:
             if str(e) in ("auth", "sin conexión SSH"):
                 OWRT_PENDING.pop(ip, None)
@@ -844,16 +865,32 @@ def owrt_verify(ip):
         return {"state": "mismatch"}
     if st == "ok" and "CONFIRMADO" in ssh(ip, owrt.confirm_cmd(p["token"]), timeout=15)[1]:
         OWRT_PENDING.pop(ip, None)
-        return {"state": "ok", "info": ap_info(ip)}   # guarda también las credenciales nuevas en el inventario
+        return {"state": "ok", "info": owrt_info(ip, out, p["save"])}   # y guarda las credenciales nuevas en el inventario
     if st == "ok":
         if age < owrt.REVERT_AFTER + 40:
             return {"state": "mismatch"}   # justo se estaba deshaciendo, o el AP se ha reiniciado entretanto
         OWRT_PENDING.pop(ip, None)
-        return {"state": "ok", "info": ap_info(ip)}   # se reinició: ya no hay temporizador y conserva lo nuevo
+        return {"state": "ok", "info": owrt_info(ip, out, p["save"])}   # se reinició: ya no hay temporizador y conserva lo nuevo
     OWRT_PENDING.pop(ip, None)
     if p["old"]:
         CREDS[ip] = p["old"]
     return {"state": "reverted", "info": ap_info(ip)}
+
+
+def owrt_adopt(ip):
+    rc, out, err = ssh(ip, owrt.INFO_CMD)
+    if not owrt.is_openwrt(out):
+        raise APError("no se pudo leer la configuración del AP")
+    return owrt_info(ip, out, save=True)
+
+
+def owrt_apply_saved(ip):
+    e = inv_load(IP_MAC.get(ip, ""))
+    out = ssh(ip, owrt.INFO_CMD)[1]
+    if not e or not e.get("desired") or not owrt.is_openwrt(out):
+        raise APError("este AP no tiene configuración guardada")
+    want, now = e["desired"], owrt.fields(owrt.uci_dict(owrt.blocks(out).get("uci", "")))
+    return owrt_apply(ip, {k: v for k, v in want.items() if k in now and now[k] != v})
 
 
 def owrt_action(ip, action):
@@ -2478,8 +2515,8 @@ class Handler(BaseHTTPRequestHandler):
                                  "/api/ap/creds", "/api/ap/apply", "/api/ap/verify", "/api/ap/action"):
                 raise APError(DEMO_MSG)
             ip = self.ip_param(data.get("ip"))
-            if path in ("/api/inventory/adopt", "/api/inventory/apply-saved"):
-                only_ubnt(ip)
+            if path in ("/api/inventory/adopt", "/api/inventory/apply-saved") and is_owrt(ip):
+                return self.send_json(owrt_adopt(ip) if path == "/api/inventory/adopt" else owrt_apply_saved(ip))
             if path in ("/api/ap/apply", "/api/ap/verify", "/api/ap/action") and is_owrt(ip):
                 return self.send_json(owrt_apply(ip, data.get("changes") or {}) if path == "/api/ap/apply"
                                       else owrt_verify(ip) if path == "/api/ap/verify" else owrt_action(ip, data.get("action")))

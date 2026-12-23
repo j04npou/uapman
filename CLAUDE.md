@@ -2,7 +2,7 @@
 
 This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
 
-uapman manages UniFi access points over SSH, without the UniFi controller: full management with Ubiquiti's stock firmware, basic settings with OpenWrt. It is a Python standard-library HTTP server plus static HTML pages: no pip/npm dependencies, no build step. UI text, comments, error messages and docs are all in Spanish; keep it that way.
+uapman manages UniFi access points over SSH, without the UniFi controller: with Ubiquiti's stock firmware or OpenWrt. The goal is one interface and the same features for both. It is a Python standard-library HTTP server plus static HTML pages: no pip/npm dependencies, no build step. UI text, comments, error messages and docs are all in Spanish; keep it that way.
 
 ## Commands
 
@@ -56,8 +56,8 @@ Adding an AP setting touches: `fields_adv` (or `fields_from_cfg`), `adv_changes`
 - The firmware is detected on every connection: `owrt.either(openwrt_cmd, ubiquiti_cmd)` lets the AP pick the branch, and OpenWrt output starts with `@@openwrt`. The inventory records it as `platform` (missing = `ubnt`).
 - When an AP changes firmware, `inv_platform` sets the previous firmware's desired config aside in `other_firmware`, so it is never applied to the wrong one.
 - Writes go through `owrt_apply` / `owrt_verify`: `openwrt.plan` validates against what the AP currently has and builds `uci` commands; `apply_cmd` backs up the config in the AP's `/tmp`, starts a timer that restores it after `REVERT_AFTER` seconds, and reloads WiFi without rebooting. uapman must reconnect, see the expected state (`outcome`) and send `confirm_cmd`, or the AP reverts by itself. Never write to an OpenWrt AP outside this mechanism.
-- Only `wireless`, `system` and the root password are changed; network settings are not covered. Actions that exist only for Ubiquiti must call `only_ubnt`.
-- Field names (`radio.<radio>.channel`, `net.<section>.ssid`…) are shared by `openwrt.fields` and `owBase` in `index.html`.
+- Only `wireless`, `system` and the root password are changed. Not covered yet: adding networks, guests, VLAN, fixed IP, syslog and channel scan. Actions that exist only for Ubiquiti must call `only_ubnt`.
+- `openwrt.fields` returns the same logical fields as `fields_from_cfg`/`fields_adv`, so the page, `desired` and `drift` are shared; `isOw(ap)` in `index.html` marks the few differences. A second band adds suffixed fields (`channel_5g`…, labels in `FIELDS_OWRT`), `on` turns a network on or off, and identical networks on two bands are shown as one (`id` = `section+section`).
 - An AP with several radios leaves `samples.cu` empty and stores channel usage per band in `rsamples`. CPU and channel usage are computed from counter differences between two readings, so the first one is empty.
 - WiFi keys are sent to the page (shown masked with a «Ver» button), as with Ubiquiti APs. The SSH password never is.
 

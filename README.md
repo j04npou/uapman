@@ -20,8 +20,9 @@ Va por HTTP sin cifrar: está bien en casa, pero no lo expongas a Internet sin H
 
 ## AP con OpenWrt
 Además de los AP con el firmware de Ubiquiti, uapman gestiona los que llevan OpenWrt: estado, clientes, estadísticas y
-alertas, y los ajustes básicos (redes WiFi, canal, ancho, potencia, nombre, LED y contraseña de root). Lo demás se cambia
-en su página (LuCI). Los cambios se aplican sin reiniciar y, si uapman no puede comprobarlos, el AP vuelve solo a lo
+alertas, y los ajustes en las mismas pantallas (redes WiFi, filtro MAC, canal, ancho, potencia, país, nombre, hora, LED y
+contraseña de root). Aún no: añadir redes, invitados, VLAN, IP fija, registros y redes vecinas; eso se cambia en su página
+(LuCI). Los cambios se aplican sin reiniciar y, si uapman no puede comprobarlos, el AP vuelve solo a lo
 anterior a los 2 minutos: no cierres la página mientras se comprueban.
 Al buscarlos aparecen como «Credenciales»: el usuario es `root` y la contraseña, la del AP.
 
