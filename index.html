@@ -97,7 +97,9 @@
   .sumc { text-align: left; padding: 16px; border-radius: 10px; display: flex; flex-direction: column; }
   .sumc .st { display: flex; justify-content: space-between; align-items: center; font-weight: 600; margin-bottom: 8px; }
   .sumc dl { display: grid; grid-template-columns: 84px minmax(0, 1fr); gap: 4px 12px; margin: 0; font-size: 14px; }
-  .sumc.rd { border: 1px solid var(--line); background: var(--surface-1); } .sumc.rd dl { grid-template-columns: minmax(84px, 38%) minmax(0, 1fr); } .sumc.rd dt { overflow-wrap: anywhere; }
+  .owcards { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 400px), 1fr)); gap: 16px; margin-top: 16px; }
+  .owcard { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 18px 20px; min-width: 0; } .owcard h3 { margin: 0 0 4px; } .owcard .lead { margin: 0 0 12px; }
+  #owAcc { margin-top: 16px; } .ownet { border: 1px solid var(--line); border-radius: 10px; padding: 0 14px 4px; margin: 0 0 12px; min-width: 0; } .ownet legend { font-weight: 600; padding: 0 6px; overflow-wrap: anywhere; } .ownet .field { margin: 10px 0; }
   .sumc dt { color: var(--muted); } .sumc dd { margin: 0; overflow-wrap: anywhere; }
   .logsrc { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 10px 14px; margin-bottom: 8px; font-size: 14px; }
   .logsrc .grow { flex: 1; min-width: 160px; }
@@ -530,7 +532,11 @@ function mergeAps(list) {
   $("#scanned").textContent = `${list.length} AP(s) guardado(s), ${on} en línea`;
   renderGrid();
   if (!cur) return;
-  if (cur.platform === "openwrt" && cur.status === "ok") return renderPanel();   // no hay nada que se esté escribiendo
+  if (cur.platform === "openwrt" && cur.status === "ok" && was.status === "ok") {   // sin tocar lo que se está escribiendo
+    drawHead(cur);
+    if (!saving && !owDirty(cur).length && !$("#owForm")?.contains(document.activeElement) && !$("#accForm")?.contains(document.activeElement)) renderPanel();
+    return;
+  }
   const sec = $("#apSec"), busy = sec && (sec.contains(document.activeElement) || dirtyKeys(cur).length > 0);
   if (!sec || (cur.status !== "ok" && !busy)) {   // aviso de «sin conexión» o credenciales: solo si cambia algo
     if (cur.status !== was.status || cur.status === "offline") renderPanel();
@@ -613,28 +619,135 @@ function renderPanel() {
   };
   drawHead(ap); drawDrift(ap); drawSec(ap);
 }
-// AP con OpenWrt: solo lectura por ahora
+// ---- AP con OpenWrt ----
+// Una sola página: una tarjeta por banda. El borrador (drafts[mac]) usa los mismos nombres que openwrt.py: «name», «led»,
+// «radio.<radio>.channel», «net.<red>.ssid»… La clave WiFi no llega del servidor: solo se envía si se escribe una nueva.
+function owBase(ap) {
+  const b = { name: ap.hostname, led: ap.led };
+  for (const r of ap.radios || []) {
+    for (const k of ["channel", "width", "txpower"]) b[`radio.${r.name}.${k}`] = r[k + "_cfg"];
+    for (const n of r.nets) { for (const k of ["enabled", "ssid", "hidden", "isolate"]) b[`net.${n.id}.${k}`] = n[k]; b[`net.${n.id}.key`] = ""; }
+  }
+  return b;
+}
+function owDirty(ap) { const b = owBase(ap), d = drafts[ap.mac] || {}; return Object.keys(d).filter((k) => k in b && d[k] !== b[k]); }
+const OW_LBL = { name: "Nombre del AP", led: "LED", channel: "canal", width: "ancho", txpower: "potencia", enabled: "encendida", ssid: "nombre", key: "contraseña", hidden: "oculta", isolate: "aislar clientes" };
+function owLabel(ap, k) {
+  const [kind, id, opt] = k.split("."); if (!opt) return OW_LBL[k];
+  for (const r of ap.radios) { if (kind === "radio" && r.name === id) return `${r.band_name}: ${OW_LBL[opt]}`; const n = r.nets.find((x) => x.id === id); if (kind === "net" && n) return `${n.ssid || "red"}: ${OW_LBL[opt]}`; }
+  return k;
+}
 function drawOwrt(p, ap) {
-  const dl = (rows) => `<dl>${rows.map(([k, x]) => `<dt>${k}</dt><dd>${x}</dd>`).join("")}</dl>`;
-  const box = (t, rows) => `<div class="sumc rd"><span class="st">${t}</span>${dl(rows)}</div>`;
-  const pw = (r) => r.txpower_cfg === "auto" ? (r.txpower != null ? `${r.txpower} dBm (automática)` : "Automática") : esc(r.txpower ?? r.txpower_cfg) + " dBm";
-  const ch = (r) => r.channel ? r.channel + (r.channel_cfg === "auto" ? " (automático)" : "") : r.channel_cfg === "auto" ? "Automático" : esc(r.channel_cfg);
-  const net = (n) => [esc(n.ssid || "(sin nombre)"), [n.enabled ? (n.up ? `${n.clients} cliente${n.clients === 1 ? "" : "s"}` : "no está emitiendo") : "apagada", n.security,
-    n.mode !== "ap" && "modo " + n.mode, n.hidden && "oculta", n.isolate && "clientes aislados", n.network && n.network !== "lan" && "red " + n.network].filter(Boolean).map(esc).join(" · ")];
+  const v = { ...owBase(ap), ...drafts[ap.mac] };
+  const fid = (k) => "ow-" + k.replace(/\W/g, "_");
+  const err = (k) => apErr?.id === k ? `<div class="ferr">${esc(apErr.msg)}</div>` : "";
+  const sel = (k, label, list, hint = "") => `<div class="field"><label for="${fid(k)}">${label}</label><select id="${fid(k)}" data-o="${esc(k)}">${opts(list.some(([x]) => x === v[k]) ? list : [...list, [v[k], v[k] || "Sin definir"]], v[k])}</select>${hint ? `<div class="hint">${hint}</div>` : ""}</div>`;
+  const chk = (k, label, hint = "") => `<div class="field"><label class="check"><input type="checkbox" id="${fid(k)}" data-o="${esc(k)}" ${v[k] ? "checked" : ""}>${label}</label>${hint ? `<div class="hint">${hint}</div>` : ""}</div>`;
+  const state = (r) => !r.nets.some((n) => n.enabled) ? "Apagada" : r.up ? `En el canal ${r.channel ?? "—"}, ${esc(r.width)} MHz, ${r.txpower ?? "—"} dBm` : "Encendida, pero no emite";
+  const netBox = (r, n) => { const k = `net.${n.id}.`, open = n.security === "abierta"; return `<fieldset class="ownet"><legend>${esc(n.ssid || "Red")} <span class="hint">${esc(n.security)}${n.up ? ` · ${n.clients} cliente${n.clients === 1 ? "" : "s"}` : ""}${n.mode !== "ap" ? " · modo " + esc(n.mode) : ""}${n.network && n.network !== "lan" ? " · red " + esc(n.network) : ""}</span></legend>
+      ${chk(k + "enabled", "Red encendida")}
+      <div class="two"><div class="field"><label for="${fid(k + "ssid")}">Nombre de la red</label><input id="${fid(k + "ssid")}" data-o="${esc(k)}ssid" value="${esc(v[k + "ssid"])}" maxlength="32" autocomplete="off">${err(k + "ssid")}</div>
+      <div class="field"><label for="${fid(k + "key")}">Contraseña nueva</label><input id="${fid(k + "key")}" data-o="${esc(k)}key" type="password" value="${esc(v[k + "key"])}" maxlength="63" autocomplete="new-password" placeholder="${open ? "Red abierta, sin contraseña" : "Vacío = no cambiarla"}">${err(k + "key")}${open ? '<div class="hint">Con contraseña pasará a WPA2.</div>' : ""}</div></div>
+      <div class="two">${chk(k + "hidden", "Ocultar el nombre")}${chk(k + "isolate", "Aislar clientes entre sí")}</div></fieldset>`; };
   p.innerHTML = `
     <button type="button" class="back" id="closeBtn">← Puntos de acceso</button>
-    <div class="ap-head"><div id="apTitle"></div></div>
-    <div class="note">Este AP lleva OpenWrt. De momento uapman solo lo consulta: para cambiar algo, usa <a href="http://${esc(ap.ip)}/" target="_blank" rel="noopener noreferrer">su página (LuCI)</a>.</div>
-    <div class="sum">
-      ${ap.radios.map((r) => box(`WiFi ${esc(r.band_name)}`, [["Estado", r.enabled ? (r.up ? "Encendida" : "Activada, pero no emite") : "Apagada"], ["Canal", ch(r)],
-        ["Ancho", r.width ? esc(r.width) + " MHz" : "—"], ["Potencia", pw(r)], ...r.nets.map(net)])).join("")}
-      ${box("Sistema", [["Modelo", esc(ap.model)], ["Firmware", esc(ap.firmware)], ["País", esc(ap.country_name)], ["IP", esc(ap.ip)], ["MAC", esc(ap.mac)]])}
-    </div>
-    <div class="ap-acts" style="margin-top:16px"><a href="/api/ap/backup?ip=${encodeURIComponent(ap.ip)}" download class="btn" title="Lleva las contraseñas de la WiFi">Descargar copia de la configuración</a>
-      <button type="button" class="danger" id="forgetBtn">Olvidar este AP</button></div>`;
-  drawHead(ap);
+    <div class="ap-head"><div id="apTitle"></div><div class="ap-acts">
+      <button type="button" id="locBtn" title="Hace parpadear el LED para encontrar el AP">${locating.has(ap.ip) ? "Dejar de localizar" : "Localizar"}</button>
+      <button type="button" class="danger" id="rebootBtn">Reiniciar</button></div></div>
+    <div id="owForm"><div class="owcards">
+      ${ap.radios.map((r) => { const k = `radio.${r.name}.`; return `<section class="owcard"><h3>WiFi ${esc(r.band_name)}</h3><p class="lead">${state(r)}</p>
+        ${r.nets.map((n) => netBox(r, n)).join("") || '<p class="hint">Esta radio no tiene ninguna red. Se crean en LuCI.</p>'}
+        <div class="two">${sel(k + "channel", "Canal", [["auto", "Automático"], ...r.channels.map((c) => [String(c.channel), `Canal ${c.channel}${c.dfs ? " (radar)" : ""}`])], r.channels.some((c) => c.dfs) ? "Los de radar tardan 1 minuto en arrancar." : "Recomendados: 1, 6 u 11.")}
+        ${sel(k + "width", "Ancho de canal", [...new Set(r.htmodes.map((m) => m.match(/^[A-Z]+(\d+)$/)?.[1]).filter(Boolean))].sort((a, b) => a - b).map((w) => [w, w + " MHz"]), r.up && +r.width < +r.width_cfg ? `Ahora usa ${esc(r.width)} MHz: el AP lo baja si hay redes vecinas solapadas.` : "")}
+        ${sel(k + "txpower", "Potencia", [["auto", "Automática"], ...r.txpowers.map((d) => [String(d), d + " dBm"])])}</div></section>`; }).join("")}
+      <section class="owcard"><h3>Sistema</h3>
+        <dl class="ro"><dt>Modelo</dt><dd>${esc(ap.model)}</dd><dt>Firmware</dt><dd>${esc(ap.firmware)}</dd><dt>País</dt><dd>${esc(ap.country_name)}</dd><dt>IP</dt><dd>${esc(ap.ip)}</dd><dt>MAC</dt><dd>${esc(ap.mac)}</dd></dl>
+        <div class="field"><label for="ow-name">Nombre del AP</label><input id="ow-name" data-o="name" value="${esc(v.name)}" maxlength="63" autocomplete="off">${err("name")}</div>
+        ${ap.led_name ? chk("led", "LED encendido") : ""}
+        <div class="ap-acts"><a href="/api/ap/backup?ip=${encodeURIComponent(ap.ip)}" download class="btn" title="Lleva las contraseñas de la WiFi">Descargar copia</a>
+          <a href="http://${esc(ap.ip)}/" target="_blank" rel="noopener noreferrer" class="btn">Abrir LuCI</a>
+          <button type="button" class="danger" id="forgetBtn">Olvidar este AP</button></div></section>
+    </div></div>
+    <section class="owcard" id="owAcc"><h3>Contraseña de root</h3><form id="accForm"><div class="two">
+      <div class="field"><label for="a-pw">Contraseña nueva</label><input id="a-pw" name="password" type="password" minlength="8" required autocomplete="new-password"></div>
+      <div class="field"><label for="a-pw2">Repítela</label><input id="a-pw2" name="password2" type="password" minlength="8" required autocomplete="new-password"></div></div>
+      <button type="submit">Cambiar contraseña</button></form></section>
+    <div class="savebar" id="saveBar" hidden></div>`;
+  drawHead(ap); owBar(ap);
   $("#closeBtn").onclick = () => select(null);
   $("#forgetBtn").onclick = () => forget(ap);
+  $("#owForm").oninput = (e) => { const t = e.target, k = t.dataset.o; if (!k) return; (drafts[ap.mac] ||= {})[k] = t.type === "checkbox" ? t.checked : t.value; owBar(ap); };
+  $("#locBtn").onclick = async () => {
+    const on = !locating.has(ap.ip);
+    try { await api("/api/ap/action", { ip: ap.ip, action: on ? "locate" : "unlocate" }); on ? locating.add(ap.ip) : locating.delete(ap.ip); $("#locBtn").textContent = on ? "Dejar de localizar" : "Localizar"; toast(on ? "El LED del AP está parpadeando" : "El LED vuelve a su estado normal"); }
+    catch (x) { toast(x.message); }
+  };
+  $("#rebootBtn").onclick = async () => {
+    if (!confirm(`¿Reiniciar ${title(ap)}? Estará sin servicio entre 1 y 2 minutos.`)) return;
+    try { await api("/api/ap/action", { ip: ap.ip, action: "reboot" }); toast("Reiniciando el AP…"); planAps(8000); } catch (x) { toast(x.message); }
+  };
+  $("#accForm").onsubmit = (e) => {
+    e.preventDefault();
+    const f = new FormData(e.target), password = f.get("password");
+    if (password !== f.get("password2")) return toast("Las dos contraseñas no coinciden");
+    if (!confirm(`Vas a cambiar la contraseña de root de ${title(ap)}. Es la misma con la que se entra en LuCI.\n\nApúntala: si la pierdes, solo se recupera con un reset de fábrica. ¿Continuar?`)) return;
+    owApply(ap, { password }, false);
+  };
+}
+function owBar(ap) {
+  const bar = $("#saveBar"); if (!bar || selected !== ap.ip) return;
+  const busy = saving && saving.mac === ap.mac, keys = owDirty(ap);
+  $("#owForm").inert = $("#owAcc").inert = !!busy; $("#rebootBtn").disabled = $("#locBtn").disabled = !!busy;
+  bar.hidden = !busy && !keys.length;
+  if (busy) { bar.innerHTML = `<div class="what" role="status">${saving.html}</div>`; return; }
+  bar.innerHTML = `<div class="what"><b>${keys.length === 1 ? "1 cambio sin guardar" : keys.length + " cambios sin guardar"}</b><span>${keys.map((k) => esc(owLabel(ap, k))).join(", ")}</span></div>
+    <button type="button" id="dropBtn">Descartar</button><button type="button" class="primary" id="saveBtn" title="Unos segundos sin WiFi, sin reiniciar">Guardar</button>`;
+  $("#dropBtn").onclick = () => { delete drafts[ap.mac]; apErr = null; renderPanel(); };
+  $("#saveBtn").onclick = () => owSave(ap);
+}
+function owSave(ap) {
+  const dirty = owDirty(ap), b = owBase(ap), v = { ...b, ...drafts[ap.mac] }, ch = Object.fromEntries(dirty.map((k) => [k, k === "name" ? v[k].trim() : v[k]]));
+  const bad = (k, msg) => { apErr = { id: k, msg }; renderPanel(); document.getElementById("ow-" + k.replace(/\W/g, "_"))?.focus(); };
+  apErr = null;
+  const warn = [];
+  for (const k of dirty) {
+    if (k.endsWith(".ssid") && (!v[k] || new TextEncoder().encode(v[k]).length > 32)) return bad(k, "Entre 1 y 32 caracteres.");
+    if (k.endsWith(".key") && !/^[\x20-\x7e]{8,63}$/.test(v[k])) return bad(k, "Entre 8 y 63 caracteres, sin acentos ni ñ.");
+    if (k === "name" && !/^[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?$/.test(v[k].trim())) return bad(k, "Solo letras, números y guiones, sin espacios.");
+  }
+  for (const r of ap.radios) for (const n of r.nets) {
+    const k = `net.${n.id}.`;
+    if (dirty.includes(k + "enabled")) {
+      if (!v[k + "enabled"]) warn.push(`Se apagará «${n.ssid}»${n.clients ? ` y se desconectarán sus ${n.clients} cliente(s)` : ""}.`);
+      else if (n.security === "abierta" && !v[k + "key"]) warn.push(`«${v[k + "ssid"]}» no tiene contraseña: cualquiera podrá conectarse.`);
+    }
+    if (n.up && (dirty.includes(k + "ssid") || dirty.includes(k + "key"))) warn.push(`Los dispositivos de «${n.ssid}» tendrán que volver a conectarse con los datos nuevos.`);
+  }
+  if (warn.length && !confirm(warn.join("\n\n") + "\n\n¿Continuar?")) return;
+  owApply(ap, ch, true);
+}
+// Aplica y confirma. Si no se confirma a tiempo (o se cierra esta página), el AP vuelve solo a lo que tenía.
+async function owApply(ap, changes, clears) {
+  if (saving) return toast("Espera a que termine el cambio en curso");
+  const show = (html) => { saving = html ? { mac: ap.mac, html: `<span class="spin"></span>${html}` } : null; if (selected === ap.ip) owBar(ap); };
+  const done = (info, msg, ms, ok) => { saving = null; if (clears && ok) delete drafts[ap.mac];
+    const cur = selected; if (info) upsert({ ...info, status: "ok", mac: ap.mac }); else render(); if (cur !== ap.ip) select(cur); toast(msg, ms); };
+  show("Guardando en el AP…");
+  try {
+    const r = await api("/api/ap/apply", { ip: ap.ip, changes });
+    if (!r.changed.length) return done(r.info, "No había cambios", 3500, true);
+    const start = Date.now(), limit = r.revert_after + 90;
+    while (true) {
+      await sleep(3000);
+      const secs = Math.round((Date.now() - start) / 1000);
+      show(`Comprobando el cambio (${secs} s). No cierres la página: sin confirmar, el AP vuelve a lo anterior.`);
+      let v = {};
+      try { v = await api("/api/ap/verify", { ip: ap.ip, expect: {} }); } catch (x) { if (secs > limit) throw x; }
+      if (v.state === "ok") return done(v.info, `Guardado y comprobado en ${secs} s, sin reiniciar.`, 4500, true);
+      if (v.state === "reverted") return done(v.info, "El cambio no ha funcionado y el AP ha vuelto a su configuración anterior.", 9000, false);
+      if (secs > limit) throw new Error("el AP no responde; debería haber vuelto solo a lo anterior");
+    }
+  } catch (x) { done(null, "No se pudo aplicar: " + x.message, 8000, false); }
 }
 function drawHead(ap) {
   $("#apTitle").innerHTML = `<h2>${esc(title(ap))} ${chip(ap)}</h2>
@@ -675,6 +788,7 @@ const baseOf = (ap) => ({ ...(ap.adv || {}), nets: ap.adv?.nets || [], macs: (ap
   name: ap.hostname, ssid: ap.ssid, psk: ap.psk, hidden: !!ap.hidden, channel: ap.channel, country: ap.country });
 const valsOf = (ap) => ({ ...baseOf(ap), ...drafts[ap.mac] });
 function dirtyKeys(ap) {
+  if (ap.platform === "openwrt") return owDirty(ap);
   const b = baseOf(ap), v = valsOf(ap);
   return Object.keys(drafts[ap.mac] || {}).filter((k) => JSON.stringify(v[k] ?? "") !== JSON.stringify(b[k] ?? "")
     && !(IP_KEYS.includes(k) && v.ipmode !== "static") && !(k === "macs" && v.macfilter === "off") && !(k === "syslog_port" && !v.syslog_ip));

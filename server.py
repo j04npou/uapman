@@ -61,7 +61,7 @@ def demo_mod():
 
 
 owrt = load_mod("openwrt")   # los AP con OpenWrt: qué se les pide y cómo se interpreta
-OWRT_MSG = "Este AP lleva OpenWrt: de momento uapman solo puede consultarlo, no cambiarlo."
+OWRT_MSG = "Este AP lleva OpenWrt: esta acción aún no está disponible."
 DEFAULT_CREDS = ("ubnt", "ubnt")
 CREDS = {}  # ip -> (usuario, contraseña) introducidas a mano en esta sesión (tienen prioridad)
 INV_DIR = os.path.join(STATE, "aps")  # inventario: un JSON por AP, nombre = MAC
@@ -725,6 +725,9 @@ def inv_seen_owrt(ip, info):
     mac = info["mac"]
     IP_MAC[ip] = mac
     user, pw = creds_for(ip)
+    p = OWRT_PENDING.get(ip)
+    if p and p["old"]:   # contraseña nueva sin confirmar: hasta entonces la buena es la anterior
+        user, pw = p["old"]
     with INV_LOCK:
         e = inv_load(mac) or {"mac": mac, "added": now_iso()}
         inv_platform(e, "openwrt")
@@ -733,11 +736,139 @@ def inv_seen_owrt(ip, info):
         inv_save(e)
 
 
-def only_ubnt(ip="", mac=""):
-    """Antes de cualquier cambio: con OpenWrt todavía no se puede."""
+def is_owrt(ip="", mac=""):
     e = inv_load(mac or IP_MAC.get(ip, ""))
-    if e and e.get("platform") == "openwrt":
+    return bool(e) and e.get("platform") == "openwrt"
+
+
+def only_ubnt(ip="", mac=""):
+    """Antes de lo que solo existe para el firmware de Ubiquiti."""
+    if is_owrt(ip, mac):
         raise APError(OWRT_MSG)
+
+
+# ---------- cambios en los AP con OpenWrt ----------
+# Los hace openwrt.py: se aplican sin reiniciar y el AP los deshace solo si uapman no los confirma a tiempo.
+
+OWRT_PENDING = {}   # ip -> {"token", "want", "t", "old": credenciales anteriores o None}
+OWRT_LOCK = threading.Lock()
+
+
+def owrt_apply(ip, changes):
+    if not isinstance(changes, dict):
+        raise APError("petición no válida")
+    changes = dict(changes)
+    pw, pw_hash = changes.pop("password", None), None
+    changes.pop("user", None)   # siempre root
+    if pw is not None:
+        pw = str(pw)
+        if not (8 <= len(pw) <= 128) or any(not (32 <= ord(c) < 127) for c in pw):
+            raise APError("la contraseña de root debe tener entre 8 y 128 caracteres, sin acentos ni ñ")
+        if creds_for(ip)[0] != "root":
+            raise APError("para cambiar la contraseña hay que entrar en el AP como root")
+        pw_hash = subprocess.run(["openssl", "passwd", "-6", "-stdin"], input=pw, capture_output=True, text=True).stdout.strip()
+        if not re.fullmatch(r"\$6\$[A-Za-z0-9./]+\$[A-Za-z0-9./]+", pw_hash):
+            raise APError("no se pudo cifrar la contraseña (¿está openssl instalado?)")
+    if not OWRT_LOCK.acquire(blocking=False):
+        raise APError("ya se está enviando otro cambio")
+    try:
+        p = OWRT_PENDING.get(ip)
+        if p and time.time() - p["t"] < owrt.REVERT_AFTER + 30:
+            raise APError("el cambio anterior aún se está comprobando: espera un par de minutos")
+        rc, out, err = ssh(ip, owrt.INFO_CMD)
+        if not owrt.is_openwrt(out) or owrt.read(out)[1]["mac"] != IP_MAC.get(ip):
+            raise APError("en esa IP ya no responde el mismo AP: pulsa «Buscar APs»")
+        try:
+            cmds, want, changed = owrt.plan(out, changes, check_ssid, check_psk)
+        except owrt.Invalid as e:
+            raise APError(str(e))
+        if pw_hash:
+            changed.append("password")
+        if not changed:
+            return {"changed": [], "info": ap_info(ip)}
+        rc, cfg, err = ssh(ip, owrt.BACKUP_CMD)
+        if rc != 0 or "config wifi-device" not in cfg:
+            raise APError("no se pudo hacer la copia de la configuración: no se ha cambiado nada")
+        os.makedirs(BACKUPS, mode=0o700, exist_ok=True)
+        stamp = datetime.datetime.now().strftime("%Y%m%d-%H%M%S")
+        fd = os.open(os.path.join(BACKUPS, f"{ip}-{stamp}.uci"), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)   # lleva contraseñas
+        with os.fdopen(fd, "w") as f:
+            f.write(cfg)
+        token, old = secrets.token_hex(8), creds_for(ip)
+        # Se anota antes de enviarlo: si la conexión se corta a medias, el cambio puede haberse hecho igual.
+        OWRT_PENDING[ip] = {"token": token, "want": want, "t": time.time(), "old": old if pw_hash else None}
+        try:
+            rc, out, err = ssh(ip, owrt.apply_cmd(token, owrt.read(out)[1]["led_name"], pw_hash),
+                               stdin=("\n".join(cmds) + "\n").encode(), timeout=40)
+        except APError as e:
+            if str(e) in ("auth", "sin conexión SSH"):
+                OWRT_PENDING.pop(ip, None)
+                raise
+            out = "APLICADO"   # sin respuesta a tiempo: lo dirá la comprobación
+        if "APLICADO" not in out:
+            OWRT_PENDING.pop(ip, None)
+            if "OCUPADO" in out:
+                raise APError("el AP aún tiene un cambio sin confirmar: espera un par de minutos")
+            if "SUCIO" in out:
+                raise APError("hay cambios a medias hechos por SSH en el AP (uci changes): guárdalos o descártalos antes")
+            print(f"OpenWrt {ip}: cambio rechazado: {out.strip()[:300]} {err.strip()[:300]}", flush=True)
+            raise APError("el AP no ha aceptado el cambio; sigue como estaba")
+        if pw_hash:
+            CREDS[ip] = ("root", pw)
+        return {"changed": changed, "expect": {}, "revert_after": owrt.REVERT_AFTER}
+    finally:
+        OWRT_LOCK.release()
+
+
+def owrt_verify(ip):
+    """Un intento de comprobar el cambio en curso. Estados: down, mismatch, ok y reverted (el AP lo ha deshecho)."""
+    p = OWRT_PENDING.get(ip)
+    if not p:
+        raise APError("no hay ningún cambio pendiente de comprobar en este AP")
+    age = time.time() - p["t"]
+    if age < 6:   # que a la WiFi le dé tiempo a recargarse: justo después aún puede verse la de antes
+        return {"state": "down"}
+    try:
+        rc, out, err = ssh(ip, owrt.INFO_CMD, timeout=15)
+    except APError:
+        if p["old"] and age > owrt.REVERT_AFTER + 10:
+            CREDS[ip], p["old"] = p["old"], None   # la contraseña nueva no sirve: el AP habrá vuelto a la anterior
+        return {"state": "down"}
+    if not owrt.is_openwrt(out):
+        return {"state": "down"}
+    st = owrt.outcome(out, p["token"], p["want"])
+    if st == "wait":
+        if age > owrt.REVERT_AFTER + 40:
+            OWRT_PENDING.pop(ip, None)
+            return {"state": "reverted", "info": ap_info(ip)}
+        return {"state": "mismatch"}
+    if st == "ok" and "CONFIRMADO" in ssh(ip, owrt.confirm_cmd(p["token"]), timeout=15)[1]:
+        OWRT_PENDING.pop(ip, None)
+        return {"state": "ok", "info": ap_info(ip)}   # guarda también las credenciales nuevas en el inventario
+    if st == "ok":
+        if age < owrt.REVERT_AFTER + 40:
+            return {"state": "mismatch"}   # justo se estaba deshaciendo, o el AP se ha reiniciado entretanto
+        OWRT_PENDING.pop(ip, None)
+        return {"state": "ok", "info": ap_info(ip)}   # se reinició: ya no hay temporizador y conserva lo nuevo
+    OWRT_PENDING.pop(ip, None)
+    if p["old"]:
+        CREDS[ip] = p["old"]
+    return {"state": "reverted", "info": ap_info(ip)}
+
+
+def owrt_action(ip, action):
+    if action == "reboot":
+        try:
+            ssh(ip, "reboot", timeout=8)
+        except APError:
+            pass  # la conexión se corta al reiniciar
+        return {"ok": True}
+    if action not in ("locate", "unlocate"):
+        raise APError("acción desconocida")
+    cmd = owrt.locate_cmd(owrt.read(ssh(ip, owrt.INFO_CMD)[1])[1]["led_name"], action == "locate")
+    if not cmd or "HECHO" not in ssh(ip, cmd)[1]:
+        raise APError("este AP no deja controlar su LED")
+    return {"ok": True}
 
 
 def inv_seen(ip, info, cfg_text, mgmt_text=""):
@@ -2347,8 +2478,11 @@ class Handler(BaseHTTPRequestHandler):
                                  "/api/ap/creds", "/api/ap/apply", "/api/ap/verify", "/api/ap/action"):
                 raise APError(DEMO_MSG)
             ip = self.ip_param(data.get("ip"))
-            if path in ("/api/inventory/adopt", "/api/inventory/apply-saved", "/api/ap/apply", "/api/ap/verify", "/api/ap/action"):
+            if path in ("/api/inventory/adopt", "/api/inventory/apply-saved"):
                 only_ubnt(ip)
+            if path in ("/api/ap/apply", "/api/ap/verify", "/api/ap/action") and is_owrt(ip):
+                return self.send_json(owrt_apply(ip, data.get("changes") or {}) if path == "/api/ap/apply"
+                                      else owrt_verify(ip) if path == "/api/ap/verify" else owrt_action(ip, data.get("action")))
             if path == "/api/inventory/adopt":
                 return self.send_json(inv_adopt(ip))
             if path == "/api/inventory/apply-saved":

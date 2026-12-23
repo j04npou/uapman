@@ -19,8 +19,10 @@ Las copias de configuración quedan en `./backups/` y el usuario del gestor en `
 Va por HTTP sin cifrar: está bien en casa, pero no lo expongas a Internet sin HTTPS.
 
 ## AP con OpenWrt
-Además de los AP con el firmware de Ubiquiti, uapman muestra los que llevan OpenWrt: estado, redes, clientes,
-estadísticas y alertas. De momento **solo los consulta**; para cambiar algo hay que usar su página (LuCI).
+Además de los AP con el firmware de Ubiquiti, uapman gestiona los que llevan OpenWrt: estado, clientes, estadísticas y
+alertas, y los ajustes básicos (redes WiFi, canal, ancho, potencia, nombre, LED y contraseña de root). Lo demás se cambia
+en su página (LuCI). Los cambios se aplican sin reiniciar y, si uapman no puede comprobarlos, el AP vuelve solo a lo
+anterior a los 2 minutos: no cierres la página mientras se comprueban.
 Al buscarlos aparecen como «Credenciales»: el usuario es `root` y la contraseña, la del AP.
 
 ## Sin Docker
