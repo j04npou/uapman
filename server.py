@@ -4,6 +4,7 @@ por SSH y sin el controlador de Ubiquiti.
 
 Uso:  python3 server.py                 y abrir http://127.0.0.1:8088
       python3 server.py set-password    para crear o cambiar el usuario del gestor
+      python3 server.py nombres-dhcp instalar|quitar IP    en un AP con OpenWrt: nombres de los clientes
 Por defecto solo escucha en 127.0.0.1 (UAPMAN_HOST=0.0.0.0 para abrirlo a la red).
 Todo, salvo la pantalla de entrada, requiere iniciar sesión.
 """
@@ -1677,6 +1678,7 @@ def stats_db():
 # pregunta por mDNS (lo saben ordenadores, impresoras, teles…), y si no contestan se enseña el fabricante.
 MDNS_EVERY = 1800
 _asked, _makers = {}, {}
+DHCP_NAMES = {}   # mac -> nombre, de los AP con OpenWrt que los escuchan (nombres-dhcp.uc): oyen a los clientes de todos los AP
 
 
 def maker(mac):
@@ -1734,6 +1736,8 @@ def mdns_name(ip):
 def name_clients(clients):
     """Completa los nombres que faltan. A cada equipo se le pregunta como mucho cada media hora."""
     now = time.time()
+    for c in clients:
+        c["hostname"] = c.get("hostname") or DHCP_NAMES.get(c["mac"], "")
     with STATS_LOCK:
         db = stats_db()
         known = {m for (m,) in db.execute("SELECT mac FROM clients WHERE hostname != ''")}
@@ -1849,6 +1853,7 @@ def collect_once():
                         raise ValueError("en esa IP responde otro AP")
                     for c in clients:   # el AP no reparte las IP y puede no saberlas: las de la tabla ARP de este equipo
                         c["ip"] = c["ip"] or next((i for i, m in neigh.items() if m == c["mac"]), "")
+                    DHCP_NAMES.update(ap.pop("names"))
                     name_clients(clients)
                 else:
                     if json.loads(out).get("mac", mac).lower() != mac:
@@ -2734,7 +2739,29 @@ class Handler(BaseHTTPRequestHandler):
         return self.send_json({"error": "usuario o contraseña incorrectos"}, 401)
 
 
+def cli_names(action, ip):
+    """Instala o quita en un AP con OpenWrt lo que escucha los nombres de los clientes. Basta con uno en toda la red."""
+    e = next((e for e in inv_all() if e.get("last_ip") == ip), None)
+    if not e or e.get("platform") != "openwrt" or action not in ("instalar", "quitar"):
+        sys.exit("Uso: python3 server.py nombres-dhcp instalar|quitar IP   (la de un AP con OpenWrt ya añadido)")
+    subprocess.run(["ping", "-c1", "-W1", ip], capture_output=True)
+    if neigh_map().get(ip) != e["mac"]:
+        sys.exit("En esa IP no responde ese AP")
+    IP_MAC[ip] = e["mac"]
+    with open(os.path.join(BASE, "nombres-dhcp.uc"), "rb") as f:
+        rc, out, err = ssh(ip, owrt.NAMES_INSTALL if action == "instalar" else owrt.NAMES_REMOVE, stdin=f.read(), timeout=120)
+    if "HECHO" not in out:
+        sys.exit(f"No se ha podido: {err.strip()[-400:] or out.strip()[-400:]}")
+    print("Instalado: los nombres irán saliendo cuando cada equipo se conecte." if action == "instalar" else "Quitado.")
+
+
 if __name__ == "__main__":
+    if len(sys.argv) == 4 and sys.argv[1] == "nombres-dhcp":
+        try:
+            cli_names(*sys.argv[2:])
+        except APError as e:
+            sys.exit(str(e))
+        sys.exit(0)
     if sys.argv[1:] == ["set-password"]:
         cli_set_password()
         sys.exit(0)

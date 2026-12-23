@@ -33,7 +33,7 @@ _CAPS = ("echo @@uci2; uci -X show firewall; uci -X show dhcp; echo @@ifaces; ub
          "echo @@led_off; uci -q get system.uapman_led.sysfs; "
          "echo @@change; ls -d /tmp/uapman.*/pending /tmp/uapman.*/reverted; ")
 INFO_CMD = "{ " + _BASE + _CAPS + _IFACES % "" + "} 2>/dev/null; true"
-STATS_CMD = ("{ " + _BASE + "echo @@cpu; head -n 1 /proc/stat; echo @@hosts; ubus call luci-rpc getHostHints; "
+STATS_CMD = ("{ " + _BASE + "echo @@cpu; head -n 1 /proc/stat; echo @@hosts; ubus call luci-rpc getHostHints; echo @@names; head -c 20000 /tmp/uapman-names; "
              + _IFACES % _STATS + "} 2>/dev/null; true")
 BACKUP_CMD = "uci export"
 
@@ -361,6 +361,7 @@ def stats(out):
                     "tx_bytes": first(xb.get("tx"), ctx.get("bytes")), "rx_bytes": first(xb.get("rx"), crx.get("bytes")),
                     "uptime": integer(c.get("connected_time")),
                     "satisfaction": quality((mac, r["name"], cm), integer(c.get("signal")), ctx)})
+    names = dict(m.groups() for m in map(re.compile(r"([0-9a-f]{2}(?::[0-9a-f]{2}){5}) ([\w. -]{1,63})").fullmatch, b.get("names", "").splitlines()) if m)
     cpu = [int(x) for x in b.get("cpu", "").split()[1:9] if x.isdigit()]   # user nice system idle iowait irq softirq steal
     mem = info.get("memory") or {}
     total, free = mem.get("total"), mem.get("available", mem.get("free"))
@@ -375,7 +376,7 @@ def stats(out):
             "noise": on[0]["noise"] if on else None, "sig": round(sum(sigs) / len(sigs)) if sigs else None,
             "channel": on[0]["channel"] if on else None, "tx_power": on[0]["txpower"] if on else None,
             "essids": sorted({n["ssid"] for r in on for n in r["nets"] if n["up"]}), "hostname": ap["hostname"],
-            "model": ap["model"], "mac": mac,
+            "model": ap["model"], "mac": mac, "names": names,
             "radios": [] if one else [{"band": r["band_name"], "channel": r["channel"], "num_sta": r["num_sta"],
                                        "cu": None if r["cu"] is None else round(r["cu"])} for r in on]}, clients
 
@@ -850,6 +851,20 @@ def locate_cmd(led, on):
         return base + "echo timer > $L/trigger && echo 150 > $L/delay_on && echo 150 > $L/delay_off && echo HECHO"
     return (base + "echo none > $L/trigger; if [ -n \"$(uci -q get system.uapman_led.sysfs)\" ]; then echo 0; else echo 255; fi "
             "> $L/brightness && echo HECHO")
+
+
+# ---------- nombres de los clientes ----------
+# nombres-dhcp.uc escucha en el AP las peticiones DHCP de toda la red y apunta los nombres. Necesita un paquete que OpenWrt no
+# trae, así que solo se instala a petición. Al actualizar OpenWrt hay que volver a instalarlo.
+_NAMES_BIN, _NAMES_INIT, _NAMES_PKG = "/usr/libexec/uapman-names.uc", "/etc/init.d/uapman-names", "ucode-mod-socket"
+NAMES_INSTALL = (f"set -e; cat > /tmp/un.uc; ucode -e 'require(\"socket\")' 2>/dev/null || {{ apk update >/dev/null 2>&1; apk add {_NAMES_PKG} >&2; }}; "
+                 f"mkdir -p /usr/libexec; mv /tmp/un.uc {_NAMES_BIN}; cat > {_NAMES_INIT} <<'FIN'\n"
+                 "#!/bin/sh /etc/rc.common\n# uapman: nombres de los clientes\nSTART=95\nUSE_PROCD=1\nstart_service() {\n\tprocd_open_instance\n"
+                 f"\tprocd_set_param command /usr/bin/ucode {_NAMES_BIN}\n\tprocd_set_param respawn 3600 30 0\n\tprocd_set_param stderr 1\n"
+                 "\tprocd_close_instance\n}\nFIN\n"
+                 f"chmod 755 {_NAMES_INIT}; {_NAMES_INIT} enable; {_NAMES_INIT} restart; sync; sleep 2; netstat -lnu | grep -q '255.255.255.255:67 ' && echo HECHO")
+NAMES_REMOVE = (f"[ -f {_NAMES_INIT} ] && {{ {_NAMES_INIT} stop; {_NAMES_INIT} disable; }}; rm -f {_NAMES_INIT} {_NAMES_BIN} /tmp/uapman-names; "
+                f"apk del {_NAMES_PKG} >&2; sync; echo HECHO")
 
 
 # ---------- redes vecinas ----------
