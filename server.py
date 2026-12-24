@@ -778,8 +778,10 @@ def owrt_apply(ip, changes):
     changes.pop("user", None)   # siempre root
     if pw is not None:
         pw = str(pw)
-        if not (8 <= len(pw) <= 128) or any(not (32 <= ord(c) < 127) for c in pw):
-            raise APError("la contraseña de root debe tener entre 8 y 128 caracteres, sin acentos ni ñ")
+        if not pw:
+            raise APError("la contraseña de root no puede estar vacía")
+        if len(pw) > 128 or any(not (32 <= ord(c) < 127) for c in pw):
+            raise APError("la contraseña de root no puede llevar acentos ni ñ, ni pasar de 128 caracteres")
         if creds_for(ip)[0] != "root":
             raise APError("para cambiar la contraseña hay que entrar en el AP como root")
         pw_hash = subprocess.run(["openssl", "passwd", "-6", "-stdin"], input=pw, capture_output=True, text=True).stdout.strip()
