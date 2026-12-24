@@ -75,7 +75,7 @@ APs are identified by MAC, never by IP. `state/aps/<mac>.json` holds the SSH cre
 - `collector` runs `mca-dump` on each AP every `stats_every_s`, writes to `state/stats.db` and evaluates alerts. `LAST` keeps the latest report per AP in memory. DB writes take `STATS_LOCK`.
 - `log_receiver` listens for AP syslog on UDP 5514 and stores it in `state/logs.db`. The text comes from the network and is untrusted.
 - `fix_log_targets` runs after each collection: if this machine's IP changed, OpenWrt APs that log to uapman are switched to the new one (via `owrt_apply`/`owrt_verify`, no reboot). Ubiquiti APs are left alone because it would reboot them; the user has the "Corregir" button.
-- `events.acked` (`/api/panel/aviso`, ACK/unACK buttons) only stops an active alert from counting in the badge; a new occurrence is a new row without ACK.
+- `events.acked` (`/api/panel/aviso`, ✓/↶ buttons, "vista"/"pendiente" in the UI) only stops an active alert from counting in the badge; a new occurrence is a new, pending row.
 - Manager settings are defined in `SETTINGS_META`; the settings form is generated from it, so a new numeric setting is one line there.
 - State files are written with mode 600, and JSON ones atomically (`.tmp` + `os.replace`).
 

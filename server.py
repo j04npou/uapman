@@ -2156,8 +2156,8 @@ def stats_events(since):
 
 
 def ack_event(i, on):
-    """ACK de una alerta activa: sigue abierta y a la vista, pero deja de contar como pendiente. Si se cierra y vuelve a
-    ocurrir es una alerta nueva, sin ACK."""
+    """Marca una alerta activa como vista (o de nuevo como pendiente): sigue abierta y en la página, pero deja de contar como pendiente. Si se cierra y vuelve a
+    ocurrir es una alerta nueva, pendiente."""
     if isinstance(i, bool) or not isinstance(i, int) or not isinstance(on, bool):
         raise APError("petición no válida")
     with STATS_LOCK:
