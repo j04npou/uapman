@@ -70,6 +70,13 @@ function show(msg) { $("#msg").textContent = msg; $("#msg").hidden = !msg; }
   $("#f").hidden = false;
 })();
 
+// «Rellena este campo», con el aviso de la página y no en un globo del navegador
+$("#f").addEventListener("invalid", (e) => {
+  e.preventDefault();
+  if ($("#f").querySelector(":invalid") !== e.target) return;
+  show(e.target.name === "user" ? "Escribe el usuario." : e.target.name === "password" ? "Escribe la contraseña." : "Repite la contraseña."); e.target.focus();
+}, true);
+
 $("#f").onsubmit = async (e) => {
   e.preventDefault(); show("");
   const f = new FormData(e.target);

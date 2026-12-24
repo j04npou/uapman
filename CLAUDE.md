@@ -81,6 +81,6 @@ APs are identified by MAC, never by IP. `state/aps/<mac>.json` holds the SSH cre
 
 ### HTTP layer
 
-Routes are `if/elif` chains in `Handler.do_GET`/`do_POST`. Raise `APError("mensaje")` for any user-facing error: it becomes a 400 with that text. The exact message `"auth"` is a sentinel for rejected SSH credentials. New POST actions that reach an AP must be added to the `DEMO` block list. The first manager user can only be created from loopback or with `set-password`. In the frontend, escape anything interpolated into HTML with `esc()`.
+Routes are `if/elif` chains in `Handler.do_GET`/`do_POST`. Raise `APError("mensaje")` for any user-facing error: it becomes a 400 with that text. The exact message `"auth"` is a sentinel for rejected SSH credentials. New POST actions that reach an AP must be added to the `DEMO` block list. The first manager user can only be created from loopback or with `set-password`. In the frontend, escape anything interpolated into HTML with `esc()`. Never use the browser's `confirm`/`alert`: use `await ask(title, [paragraphs], yesLabel, {danger})`; it doesn't block the page, so auto-refreshes check `asking()` and any "change in progress" check goes after it. Form errors go under the field (`fieldError`).
 
 `TODO.md` (local only, git-ignored, so it may be missing in a clone) is the project's working log (in Spanish): done items with dates and rationale, discarded ideas and pending work. Check it before proposing or reworking a feature.

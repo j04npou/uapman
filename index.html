@@ -141,6 +141,10 @@
   dialog { border: 1px solid var(--line); border-radius: 12px; background: var(--panel); color: var(--text); padding: 22px; width: min(380px, 92vw); }
   dialog::backdrop { background: rgba(0,0,0,.35); }
   dialog h3 { margin: 0 0 10px; }
+  #askDlg { width: min(460px, 92vw); } #askDlg h3 { overflow-wrap: anywhere; }
+  #askText p { margin: 0 0 10px; font-size: 14px; overflow-wrap: anywhere; }
+  #askDlg .actions { justify-content: flex-end; }
+  button.primary.danger { background: var(--err); border-color: var(--err); color: var(--panel); }
   .drift { margin: 4px 0 16px; padding: 12px 14px; border-radius: 10px; font-size: 14px; }
   .drift.ok { background: var(--ok-bg); color: var(--ok); }
   .drift.warn { background: var(--warn-bg); color: var(--text); border: 1px solid var(--warn); }
@@ -326,6 +330,12 @@
     <button type="button" id="logoutBtn">Salir</button>
   </div>
 </header>
+<dialog id="askDlg" role="alertdialog" aria-labelledby="askTitle" aria-describedby="askText">
+  <form method="dialog">
+    <h3 id="askTitle"></h3><div id="askText"></div>
+    <div class="actions"><button id="askNo" value="">Cancelar</button><button id="askYes" class="primary" value="si"></button></div>
+  </form>
+</dialog>
 <dialog id="pwDlg">
   <form id="pwForm" method="dialog">
     <h3>Contraseña del gestor</h3>
@@ -429,9 +439,45 @@ const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "
 let aps = [], selected = null, locating = new Set();
 
 function toast(msg, ms = 3500) {
-  const t = $("#toast"); t.textContent = msg; t.classList.add("show");
+  const t = $("#toast"), host = [...document.querySelectorAll("dialog[open]:not(#askDlg)")].pop() || document.body;
+  if (t.parentNode !== host) host.append(t);   // con un diálogo abierto, dentro de él: si no, quedaría detrás
+  t.textContent = msg; t.classList.add("show");
   clearTimeout(t._h); t._h = setTimeout(() => t.classList.remove("show"), ms);
 }
+// Confirmación propia, en lugar de confirm(): true si se acepta. Escape, Cancelar o pulsar fuera es «no». A diferencia de
+// confirm() no detiene la página, así que mientras está abierta no se recarga nada (asking). Si hay dos, van una tras otra.
+const asking = () => $("#askDlg").open;
+let askLast = Promise.resolve();
+function ask(title, text, yes, { danger = false, no = "Cancelar" } = {}) {
+  return askLast = askLast.then(() => new Promise((done) => {
+    const d = $("#askDlg");
+    $("#askTitle").textContent = title; $("#askYes").textContent = yes; $("#askNo").textContent = no;
+    $("#askYes").className = "primary" + (danger ? " danger" : "");
+    $("#askText").replaceChildren(...text.filter(Boolean).map((t) => { const p = document.createElement("p"); p.textContent = t; return p; }));
+    d.returnValue = ""; d.addEventListener("close", () => done(d.returnValue === "si"), { once: true });
+    d.showModal(); $(danger ? "#askNo" : "#askYes").focus();
+  }));
+}
+// Los avisos de «campo obligatorio» y similares, debajo del campo y no en un globo del navegador.
+function fieldError(el, msg) {
+  clearError(el);
+  const e = document.createElement("div"); e.className = "ferr"; e.id = el.id + "-v"; e.textContent = msg; e.setAttribute("role", "alert");
+  (el.closest(".inline, .row, .add") || el).after(e);
+  el.setAttribute("aria-invalid", "true"); el.setAttribute("aria-describedby", e.id);
+}
+function clearError(el) {
+  const e = el.id && document.getElementById(el.id + "-v"); if (!e) return;
+  e.remove(); el.removeAttribute("aria-invalid"); el.removeAttribute("aria-describedby");
+}
+document.addEventListener("invalid", (e) => {
+  e.preventDefault();
+  const el = e.target, v = el.validity, first = el.form.querySelector(":invalid") === el;
+  fieldError(el, v.valueMissing || v.badInput ? (el.type === "number" ? "Pon un número." : "Rellena este campo.")
+    : v.rangeUnderflow || v.rangeOverflow ? `Entre ${el.min} y ${el.max}.` : v.stepMismatch ? "Tiene que ser un número entero." : "No es válido.");
+  if (first) el.focus();
+}, true);
+document.addEventListener("input", (e) => clearError(e.target), true);
+document.addEventListener("reset", (e) => [...e.target.elements].forEach(clearError), true);
 async function api(path, body) {
   const r = await fetch(path, body ? { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) } : {});
   if (r.status === 401) { location.reload(); throw new Error("sesión caducada"); }
@@ -440,13 +486,17 @@ async function api(path, body) {
   return j;
 }
 fetch("/api/session").then((r) => r.json()).then((s) => { $("#who").textContent = s.user || ""; });
-$("#logoutBtn").onclick = async () => { await fetch("/api/logout", { method: "POST" }); location.reload(); };
+let leaving = false;   // salida ya confirmada: que no pregunte también el navegador
+$("#logoutBtn").onclick = async () => {
+  if (aps.some((a) => dirtyKeys(a).length) && !await ask("¿Salir sin guardar?", ["Tienes cambios sin guardar en algún AP. Si sales, se perderán."], "Salir sin guardar", { danger: true })) return;
+  leaving = true; await fetch("/api/logout", { method: "POST" }); location.reload();
+};
 $("#pwBtn").onclick = () => { $("#pwForm").reset(); $("#pwDlg").showModal(); };
 $("#pwCancel").onclick = () => $("#pwDlg").close();
 $("#pwForm").onsubmit = async (e) => {
   e.preventDefault();
   const f = new FormData(e.target);
-  if (f.get("password") !== f.get("password2")) return toast("Las dos contraseñas no coinciden");
+  if (f.get("password") !== f.get("password2")) { fieldError($("#p-new2"), "Las dos contraseñas no coinciden."); return $("#p-new2").focus(); }
   try {
     await api("/api/password", { current: f.get("current"), password: f.get("password") });
     $("#pwDlg").close(); toast("Contraseña del gestor cambiada");
@@ -512,12 +562,12 @@ const apsVisible = () => !document.hidden && !$("#layout").hidden;
 function planAps(ms) { clearTimeout(apTimer); apTimer = setTimeout(pollAps, ms ?? (aps.some((a) => a.status !== "ok") ? 10000 : 30000)); }
 async function pollAps() {
   if (apPolling) return;
-  if (!apsVisible() || saving || logBusy) return planAps();   // durante un guardado ya se vigila ese AP
+  if (!apsVisible() || saving || logBusy || asking()) return planAps();   // durante un guardado ya se vigila ese AP
   apPolling = true;
   const rev = apsRev;
   try {
     const r = await api("/api/inventory/refresh");
-    if (rev === apsRev && !saving && !logBusy) mergeAps(r.aps);
+    if (rev === apsRev && !saving && !logBusy && !asking()) mergeAps(r.aps);
   } catch { /* gestor parado o sin red: se vuelve a intentar */ }
   apPolling = false; planAps();
 }
@@ -608,7 +658,7 @@ function renderPanel() {
     catch (err) { toast(err.message); }
   };
   $("#rebootBtn").onclick = async () => {
-    if (!confirm(`¿Reiniciar el AP ${ap.ip}? Estará sin servicio alrededor de un minuto.`)) return;
+    if (!await ask(`¿Reiniciar ${title(ap)}?`, ["Estará sin servicio alrededor de un minuto."], "Reiniciar", { danger: true })) return;
     try { await api("/api/ap/action", { ip: ap.ip, action: "reboot" }); toast("Reiniciando el AP…"); planAps(8000); }
     catch (err) { toast(err.message); }
   };
@@ -622,12 +672,13 @@ function drawHead(ap) {
 }
 function drawDrift(ap) {
   $("#apDrift").innerHTML = driftBox(ap);
-  if ($("#applySavedBtn")) $("#applySavedBtn").onclick = () => {
-    if (!confirm(`¿Aplicar al AP ${ap.ip} la configuración guardada?\n\n${isOw(ap) ? "La WiFi se cortará unos segundos." : "El AP se reiniciará (alrededor de 1,5 minutos sin WiFi)."}${dirtyKeys(ap).length ? "\n\nSe descartarán los cambios que tienes sin guardar." : ""}`)) return;
+  if ($("#applySavedBtn")) $("#applySavedBtn").onclick = async () => {
+    if (!await ask(`¿Aplicar la configuración guardada a ${title(ap)}?`, [isOw(ap) ? "La WiFi se cortará unos segundos." : "El AP se reiniciará (alrededor de 1,5 minutos sin WiFi).",
+      dirtyKeys(ap).length ? "Se descartarán los cambios que tienes sin guardar." : ""], "Aplicar")) return;
     applyTo(ap, () => api("/api/inventory/apply-saved", { ip: ap.ip }), true);
   };
   if ($("#adoptBtn")) $("#adoptBtn").onclick = async () => {
-    if (!confirm("¿Guardar la configuración que tiene ahora el AP como su configuración guardada?")) return;
+    if (!await ask("¿Adoptar la configuración activa?", ["La que tiene ahora el AP pasará a ser su configuración guardada."], "Adoptar")) return;
     try { upsert({ ...(await api("/api/inventory/adopt", { ip: ap.ip })), status: "ok" }); toast("Configuración activa guardada"); }
     catch (err) { toast("No se pudo guardar: " + err.message, 6000); }
   };
@@ -663,7 +714,7 @@ function dirtyKeys(ap) {
     && !(IP_KEYS.includes(k) && v.ipmode !== "static") && !(k === "macs" && v.macfilter === "off") && !(k === "syslog_port" && !v.syslog_ip));
 }
 function setVal(ap, k, val) { (drafts[ap.mac] ||= {})[k] = val; drawBar(ap); }
-window.addEventListener("beforeunload", (e) => { if (aps.some((a) => dirtyKeys(a).length)) e.preventDefault(); });
+window.addEventListener("beforeunload", (e) => { if (!leaving && aps.some((a) => dirtyKeys(a).length)) e.preventDefault(); });
 
 function goSec(ap, s) { apSec = s; apErr = null; drawSec(ap); window.scrollTo({ top: 0 }); }
 function drawNav(ap) {
@@ -838,11 +889,12 @@ function drawSec(ap, focusId) {
     if (t.id === "netAdd") { const l = nets(); l.push({ ssid: "", psk: "", open: false, guest: true, isolate: true, hidden: false, vlan: "", ...(isOw(ap) ? { on: true, bands: ap.radios.map((r) => r.band) } : {}) }); openNet = l.length - 1; setVal(ap, "nets", l); drawSec(ap, `n-ssid${openNet}`); }
     if (t.id === "forgetBtn") forget(ap);
   };
-  if ($("#accForm")) $("#accForm").onsubmit = (e) => {
+  if ($("#accForm")) $("#accForm").onsubmit = async (e) => {
     e.preventDefault();
     const f = new FormData(e.target), user = f.get("user"), password = f.get("password");
-    if (password !== f.get("password2")) return toast("Las dos contraseñas no coinciden");
-    if (!confirm(`Vas a cambiar el acceso SSH del AP ${ap.ip} a usuario «${user}».\n\nApunta la contraseña: si la pierdes, solo se recupera con un reset de fábrica (botón 10 s).\n\n¿Continuar?${isOw(ap) ? "" : " El AP se reiniciará."}`)) return;
+    if (password !== f.get("password2")) { fieldError($("#a-pw2"), "Las dos contraseñas no coinciden."); return $("#a-pw2").focus(); }
+    if (!await ask(`¿Cambiar el acceso SSH de ${title(ap)}?`, [`El usuario será «${user}».`, "Apunta la contraseña: si la pierdes, solo se recupera con un reset de fábrica (botón 10 s).",
+      isOw(ap) ? "" : "El AP se reiniciará."], "Cambiar")) return;
     applyTo(ap, () => api("/api/ap/apply", { ip: ap.ip, changes: { user, password } }), false);
   };
 }
@@ -871,7 +923,7 @@ function checkDraft(v, dirty, b) {
   if (has("syslog_port") && !int(v.syslog_port, 1, 65535)) return ["sistema", "f-syslog_port", "Entre 1 y 65535.", null];
   return null;
 }
-function saveDraft(ap) {
+async function saveDraft(ap) {
   const dirty = dirtyKeys(ap), v = valsOf(ap), b = baseOf(ap), bad = checkDraft(v, dirty, b);
   if (!dirty.length) return;
   if (bad) {
@@ -897,7 +949,7 @@ function saveDraft(ap) {
     else if (y.on && y.open && !y.guest && (!x.on || !x.open) && (i || !x.on)) warn.push(`«${y.ssid}» no tiene contraseña: cualquiera podrá conectarse.`);
     else if (x.on && (x.ssid !== y.ssid || x.psk !== y.psk)) warn.push(`Los dispositivos de «${x.ssid}» tendrán que volver a conectarse con los datos nuevos.`);
   }
-  if (warn.length && !confirm(warn.join("\n\n") + "\n\n¿Continuar?")) return;
+  if (warn.length && !await ask(`¿Guardar los cambios en ${title(ap)}?`, warn, "Guardar")) return;
   applyTo(ap, () => api("/api/ap/apply", { ip: ap.ip, changes: ch }), true);
 }
 // Envía un cambio y espera a que el AP vuelva; el progreso sale en la barra inferior.
@@ -959,7 +1011,8 @@ async function waitForAp(ap, expect, btn, nChanges) {
       last = v.state === "mismatch" ? "responde pero aún no tiene los valores nuevos" : "aún no responde";
     } catch (err) { last = err.message; }
     if (secs >= limit) {
-      if (!confirm(`El AP ${ap.ip} ${last} tras ${secs} s.\n\nLos cambios están guardados en su flash.\n¿Seguir esperando otros ${limit / 60} minutos?\n\n(Si ha cambiado de IP, cancela y pulsa «Buscar APs».)`)) {
+      if (!await ask("¿Seguir esperando al AP?", [`El AP ${ap.ip} ${last} tras ${secs} s. Los cambios están guardados en su flash.`,
+        "Si ha cambiado de IP, deja de esperar y pulsa «Buscar APs»."], `Esperar ${limit / 60} minutos más`, { no: "Dejar de esperar" })) {
         btn.disabled = false; btn.textContent = btn.dataset.label || "Guardar y reiniciar";
         return toast("Dejo de esperar. Pulsa «Buscar APs» para volver a localizarlo.", 6000);
       }
@@ -984,7 +1037,7 @@ function driftBox(ap) {
   </div>`;
 }
 async function forget(ap) {
-  if (!confirm(`¿Olvidar ${title(ap)} (${ap.mac})?\n\nSe borrarán del gestor sus credenciales SSH y su configuración guardada. El AP no se toca.`)) return;
+  if (!await ask(`¿Olvidar ${title(ap)}?`, [`MAC: ${ap.mac}`, "Se borrarán del gestor sus credenciales SSH y su configuración guardada. El AP no se toca."], "Olvidar", { danger: true })) return;
   try {
     await api("/api/inventory/forget", { ip: "0.0.0.0", mac: ap.mac });
     delete drafts[ap.mac]; aps = aps.filter((a) => a.mac !== ap.mac); selected = null; render(); toast("AP olvidado");
@@ -1727,12 +1780,10 @@ async function changeChannel(nb, ch, btn, oldScan) {
   const cur = statData?.cur.aps.find((a) => a.mac === nb.mac);
   if (!cur?.ip) return toast("El AP no está en línea");
   const n = cur.num_sta || 0;
-  if (!confirm(`Cambiar «${nb.name}» del canal ${nb.channel} al ${ch}.\n\n${isOw(nb) ? "Durante unos segundos" : "Se guarda en el AP y se reinicia: durante 1–2 minutos"} ` +
-               `${n ? `sus ${n} cliente(s) se quedarán sin WiFi y luego se reconectarán solos` : "no emitirá WiFi"}.\n` +
-               (nb.auto ? `Ahora tiene el canal en AUTOMÁTICO: pasará a quedar FIJO en el ${ch}.\n` : `El canal queda fijo en el ${ch}.\n`) +
-               `Se puede volver a cambiar (o a automático) desde la configuración del AP.\n` +
-               (oldScan ? `\nOjo: la recomendación sale de un escaneo de ${oldScan}; conviene volver a escanear antes.\n` : "") +
-               `\n¿Continuar?`)) return;
+  if (!await ask(`¿Cambiar «${nb.name}» del canal ${nb.channel} al ${ch}?`, [
+    `${isOw(nb) ? "Durante unos segundos" : "Se guarda en el AP y se reinicia: durante 1–2 minutos"} ${n ? `sus ${n} cliente(s) se quedarán sin WiFi y luego se reconectarán solos` : "no emitirá WiFi"}.`,
+    (nb.auto ? `Ahora tiene el canal en automático: pasará a quedar fijo en el ${ch}.` : `El canal queda fijo en el ${ch}.`) + " Se puede volver a cambiar (o a automático) desde la configuración del AP.",
+    oldScan ? `Ojo: la recomendación sale de un escaneo de ${oldScan}; conviene volver a escanear antes.` : ""], "Cambiar canal")) return;
   if (saving || nbBusy) return toast("Espera a que termine el cambio en curso");
   nbBusy = true; btn.disabled = true; btn.textContent = "Guardando…";
   try {
@@ -1745,7 +1796,8 @@ async function changeChannel(nb, ch, btn, oldScan) {
 async function scanAp(ap, btn) {
   const cur = statData?.cur.aps.find((a) => a.mac === ap.mac);
   const n = cur?.num_sta || 0;
-  if (!confirm(`Escanear redes vecinas con «${ap.name}».\n\nDurante unos 10 segundos ${n ? `sus ${n} cliente(s) se quedarán sin WiFi` : "el AP dejará de emitir"} y luego se reconectarán solos. ¿Continuar?`)) return;
+  if (!await ask(`¿Escanear redes vecinas con «${ap.name}»?`, [ap.platform === "openwrt" ? "Tarda unos segundos y no desconecta a los clientes."
+    : `Durante unos 10 segundos ${n ? `sus ${n} cliente(s) se quedarán sin WiFi y luego se reconectarán solos` : "el AP dejará de emitir"}.`], "Escanear")) return;
   if (saving || nbBusy) return toast("Espera a que termine el cambio en curso");
   nbBusy = true; btn.disabled = true; btn.textContent = "Escaneando…";
   try {
@@ -1775,8 +1827,8 @@ function showTab(name) {
   for (const [id, on] of [["tabAps", aps], ["tabStats", stats], ["tabLog", log], ["tabSet", set]]) $("#" + id).setAttribute("aria-selected", on);
   $("#statsView").hidden = !stats; $("#setView").hidden = !set; $("#logView").hidden = !log; $("#layout").hidden = !aps;
   clearInterval(statTimer);
-  if (stats) { loadStats(); statTimer = setInterval(() => { if (!document.hidden) loadStats(); }, 60000); }
-  if (log) { loadLogs(); statTimer = setInterval(() => { if (!document.hidden) loadLogs(); }, 10000); }
+  if (stats) { loadStats(); statTimer = setInterval(() => { if (!document.hidden && !asking()) loadStats(); }, 60000); }
+  if (log) { loadLogs(); statTimer = setInterval(() => { if (!document.hidden && !asking()) loadLogs(); }, 10000); }
   if (set) loadSettings();
   if (aps) planAps(0);
   history.replaceState(null, "", stats ? "#estadisticas" : log ? "#registros" : set ? "#ajustes" : "#");
@@ -1827,7 +1879,9 @@ function drawLogAps(r) {
     const a = r.aps.find((x) => x.mac === b.dataset.mac), ap = aps.find((x) => x.mac === a.mac && x.status === "ok");
     if (!ap) return toast(`${a.name} no está en línea`);
     if (saving) return toast("Espera a que termine el cambio en curso");
-    if (!confirm(`${a.name} enviará sus registros a uapman (${a.own_ip}:${r.port}).\n\n${isOw(ap) ? "El AP no se reinicia." : "El AP se reiniciará: alrededor de 1,5 minutos sin WiFi."} ¿Continuar?`)) return;
+    if (!await ask(`¿Corregir el destino de los registros de ${a.name}?`, [`Los enviará a uapman (${a.own_ip}:${r.port}).`,
+      isOw(ap) ? "El AP no se reinicia." : "El AP se reiniciará: alrededor de 1,5 minutos sin WiFi."], "Corregir")) return;
+    if (saving || logBusy) return toast("Espera a que termine el cambio en curso");
     logBusy = a.mac; b.disabled = true; b.dataset.label = b.textContent; b.innerHTML = '<span class="spin"></span>Guardando…';
     try {
       const x = await api("/api/ap/apply", { ip: ap.ip, changes: { syslog_ip: a.own_ip, syslog_port: String(r.port) } });
@@ -1876,7 +1930,7 @@ $("#setForm").onsubmit = async (e) => {
     setInfo.settings = r.settings; toast("Ajustes guardados");
   } catch (err) { toast("No se pudo guardar: " + err.message, 6000); }
 };
-$("#setDefault").onclick = () => { if (setInfo) for (const m of setInfo.meta) $("#s-" + m.key).value = m.default; toast("Valores por defecto puestos: pulsa «Guardar» para aplicarlos"); };
+$("#setDefault").onclick = () => { if (setInfo) for (const m of setInfo.meta) $("#s-" + m.key).value = m.default, clearError($("#s-" + m.key)); toast("Valores por defecto puestos: pulsa «Guardar» para aplicarlos"); };
 $("#rangeSeg").onclick = (e) => {
   const b = e.target.closest("button"); if (!b) return;
   document.querySelectorAll("#rangeSeg button").forEach((x) => x.classList.toggle("on", x === b));
