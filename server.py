@@ -1383,7 +1383,61 @@ def logs_target(e):
     own = own_ip_for(e.get("last_ip") or "0.0.0.0")
     ours = port == str(SYSLOG_PORT)
     return {"to": to, "port": port, "own_ip": own,
-            "state": "off" if not to else "on" if ours and to == own else "stale" if ours else "other"}
+            "state": "off" if not to else "on" if ours and (to == own or is_own_ip(to)) else "stale" if ours else "other"}
+
+
+LOG_FIX = {}          # mac -> {"own": IP nueva, "since": cuándo se vio, "next": no antes de}
+LOG_FIX_RETRY = 1800
+
+
+def fix_log_targets():
+    """Si este equipo ha cambiado de IP, los AP con OpenWrt que le envían sus registros pasan a la nueva. Los de Ubiquiti no se
+    tocan: tendrían que reiniciarse, y eso lo decide el usuario (botón «Corregir»). Se llama tras cada recogida."""
+    for e in inv_all():
+        mac, t, now = e["mac"], logs_target(e), time.time()
+        if t["state"] != "stale" or not t["own_ip"] or e.get("platform") != "openwrt" or mac not in LAST:
+            LOG_FIX.pop(mac, None)
+            continue
+        f = LOG_FIX.get(mac)
+        if not f or f["own"] != t["own_ip"]:   # en la siguiente recogida, si la IP sigue siendo esa
+            LOG_FIX[mac] = {"own": t["own_ip"], "since": now, "next": 0}
+        elif now >= f["next"]:
+            f["next"] = now + LOG_FIX_RETRY
+            threading.Thread(target=fix_log_target, args=(LAST[mac]["ap"]["ip"], e, t), daemon=True, name="ip-registros").start()
+
+
+def fix_log_target(ip, e, t):
+    name = ap_label(e)
+    try:
+        active = owrt.fields(owrt.config(ssh(ip, owrt.INFO_CMD)[1]))
+        if (active["syslog_ip"], str(active["syslog_port"])) != (t["to"], t["port"]):
+            raise APError("el AP tiene ahora otro destino, no el guardado")
+        new = {"syslog_ip": t["own_ip"], "syslog_port": t["port"]}
+        state = "ok" if not owrt_apply(ip, new)["changed"] else ""
+        end = time.time() + owrt.REVERT_AFTER + 60
+        while state not in ("ok", "reverted") and time.time() < end:
+            time.sleep(3)
+            if ip not in OWRT_PENDING:    # lo ha comprobado otro (la página)
+                break
+            state = owrt_verify(ip)["state"]
+        if state != "ok":
+            raise APError("el AP no ha confirmado el cambio")
+        with INV_LOCK:   # al confirmar se guarda todo lo activo: si había otras diferencias con lo guardado, que sigan viéndose
+            cur = inv_load(e["mac"])
+            if cur:
+                cur["desired"] = {**e["desired"], **new}
+                inv_save(cur)
+        now = int(time.time())
+        with STATS_LOCK:
+            db = stats_db()
+            with db:
+                db.execute("INSERT INTO events (key, kind, severity, mac, message, start, end) VALUES (?,?,?,?,?,?,?)",
+                           (f"log_target:{e['mac']}:{now}", "log_target", "info", e["mac"],
+                            f"{name} envía sus registros a la nueva IP de este equipo ({t['own_ip']}; antes {t['to']})", now, now))
+            db.close()
+        print(f"registros: {name} los envía ahora a {t['own_ip']} (antes {t['to']})", flush=True)
+    except Exception as x:
+        print(f"registros: no se ha podido actualizar el destino en {name}: {x}", flush=True)
 
 
 def logs_in_use():
@@ -1394,7 +1448,7 @@ def logs_in_use():
 def logs_query(mac, level, text, before, limit):
     aps = []
     for e in inv_all():
-        aps.append({"mac": e["mac"], "ip": e.get("last_ip", ""), "name": ap_label(e), **logs_target(e)})
+        aps.append({"mac": e["mac"], "ip": e.get("last_ip", ""), "name": ap_label(e), "auto": e.get("platform") == "openwrt", **logs_target(e)})
     out = {"aps": aps, "port": SYSLOG_PORT, "rows": [], "names": {}, "more": False, "demo": DEMO,
            "error": LOG_STATE["error"], "routine": LOG_STATE["routine"], "lost": LOG_STATE["lost"],
            "since": LOG_STATE["since"], "forward": setting("log_forward_ip"), "forward_port": setting("log_forward_port")}
@@ -1667,6 +1721,8 @@ def stats_db():
     db.execute("CREATE INDEX IF NOT EXISTS events_end ON events (end)")
     if "ap_mac" not in [r[1] for r in db.execute("PRAGMA table_info(events)")]:
         migrate_events_ap(db)
+    if "acked" not in [r[1] for r in db.execute("PRAGMA table_info(events)")]:   # cuándo la dio por vista el usuario (NULL = no)
+        db.execute("ALTER TABLE events ADD COLUMN acked INTEGER")
     # alias y nota que pone el usuario a cada cliente (por MAC); no caducan
     db.execute("CREATE TABLE IF NOT EXISTS aliases (mac TEXT PRIMARY KEY, alias TEXT, note TEXT, updated INTEGER)")
     return db
@@ -1906,6 +1962,7 @@ def collector():
     while True:
         try:
             collect_once()
+            fix_log_targets()
         except Exception as e:  # el recolector no debe morir nunca
             print("estadísticas: error al recoger:", e, flush=True)
         SETTINGS_CHANGED.wait(stats_every())   # se despierta antes si cambian los ajustes
@@ -2063,6 +2120,7 @@ def evaluate_alerts(db, entries, now):
 # el historial se cambia ese nombre por el actual (alias del cliente, nombre del AP), aunque la
 # alerta se guardara con otro.
 NAME_MARK = {"weak_signal": " tiene señal", "ap_offline": " no responde", "ap_reboot": " se ha reiniciado",
+             "log_target": " envía sus registros",
              "busy_channel": ": canal", "high_mem": ": memoria"}
 
 
@@ -2083,18 +2141,33 @@ def rename_msg(kind, msg, name):
 def stats_events(since):
     with STATS_LOCK:
         db = stats_db()
-        rows = db.execute("SELECT id, kind, severity, mac, message, start, end, ap_mac FROM events "
+        rows = db.execute("SELECT id, kind, severity, mac, message, start, end, ap_mac, acked FROM events "
                           "WHERE end IS NULL OR end >= ? ORDER BY end IS NULL DESC, start DESC LIMIT 300",   # las activas, y luego por cuándo empezaron
                           (since,)).fetchall()
         names = current_names(db) if rows else {}
         db.close()
-    ev = [dict(zip(("id", "kind", "severity", "mac", "message", "start", "end", "ap_mac"), r)) for r in rows]
+    ev = [dict(zip(("id", "kind", "severity", "mac", "message", "start", "end", "ap_mac", "acked"), r)) for r in rows]
     for e in ev:
         e["message"] = rename_msg(e["kind"], e["message"], names.get(e["mac"]))
         if e["ap_mac"]:
             e["message"] += f" en {names.get(e['ap_mac'], e['ap_mac'])}"
     return {"active": [e for e in ev if e["end"] is None],
             "recent": [e for e in ev if e["end"] is not None], "now": int(time.time())}
+
+
+def ack_event(i, on):
+    """ACK de una alerta activa: sigue abierta y a la vista, pero deja de contar como pendiente. Si se cierra y vuelve a
+    ocurrir es una alerta nueva, sin ACK."""
+    if isinstance(i, bool) or not isinstance(i, int) or not isinstance(on, bool):
+        raise APError("petición no válida")
+    with STATS_LOCK:
+        db = stats_db()
+        with db:
+            n = db.execute("UPDATE events SET acked = ? WHERE id = ? AND end IS NULL", (int(time.time()) if on else None, i)).rowcount
+        db.close()
+    if not n:
+        raise APError("esa alerta ya no está activa")
+    return {"active": stats_events(int(time.time()))["active"]}
 
 
 def client_history(cmac, rng):
@@ -2652,6 +2725,8 @@ class Handler(BaseHTTPRequestHandler):
                 if not MAC_RE.fullmatch(cmac):
                     raise APError("petición no válida")
                 return self.send_json(set_alias(cmac, data.get("alias"), data.get("note")))
+            if path == "/api/panel/aviso":
+                return self.send_json(ack_event(data.get("id"), data.get("ack")))
             if path == "/api/panel/vecinos/buscar":
                 mac = str(data.get("mac") or "").lower()
                 if not MAC_RE.fullmatch(mac):

@@ -211,6 +211,8 @@
            border-left: 4px solid var(--warning); border-radius: 10px; padding: 10px 14px; font-size: 14px; color: var(--ink-1); }
   .alert svg { flex: none; }
   .alert.critical { border-left-color: var(--critical); }
+  .alert button { flex: none; padding: 3px 10px; font-size: 13px; }
+  .alert.acked { opacity: .65; border-left-color: var(--line); }
   .alert .lvl { font-weight: 600; } .alert .when { margin-left: auto; color: var(--ink-2); font-size: 13px; white-space: nowrap; }
   #clientTable tr[data-mac] { cursor: pointer; }
   #clientTable tr[data-mac]:hover td, #clientTable tr[data-mac]:focus td { background: var(--bg); }
@@ -286,7 +288,7 @@
     header .user #who { display: none; } header .user button { padding: 6px 8px; font-size: 12px; }
     .ap-tools .add { flex: 1; } .ap-tools .add input { flex: 1; min-width: 90px; }
     .filters select { flex: 1; min-width: 140px; }
-    .alert { flex-wrap: wrap; } .alert > :not(svg):not(.lvl):not(.when) { flex: 1; min-width: 0; } .alert .when { width: 100%; margin-left: 24px; }
+    .alert { flex-wrap: wrap; } .alert > :not(svg):not(.lvl):not(.when):not(button) { flex: 1; min-width: 0; } .alert .when { width: 100%; margin-left: 24px; order: 1; }
     .logsrc { align-items: flex-start; }
     /* registros: los datos en una línea y el mensaje entero debajo */
     table.logs thead { display: none; } table.logs, table.logs tbody { display: block; }
@@ -1454,22 +1456,31 @@ const agoTs = (ts) => { const s = Math.max(0, Math.floor(Date.now() / 1000 - ts)
 const LEVEL = { critical: ["critical", "Crítica"], warning: ["warning", "Aviso"], info: ["off", "Suceso"] };
 function renderAlerts(list) {
   const box = $("#alerts"); box.replaceChildren();
-  for (const a of list) {
+  for (const a of [...list.filter((x) => !x.acked), ...list.filter((x) => x.acked)]) {   // las que ya tienen ACK, al final
     const [icon, label] = LEVEL[a.severity] || LEVEL.warning;
-    const d = document.createElement("div"); d.className = "alert " + a.severity; d.setAttribute("role", "status");
+    const d = document.createElement("div"); d.className = "alert " + a.severity + (a.acked ? " acked" : ""); d.setAttribute("role", "status");
     d.innerHTML = statusIcon(icon);
     const l = document.createElement("span"); l.className = "lvl"; l.textContent = label;
     const m = document.createElement("span"); m.textContent = a.message;
     const w = document.createElement("span"); w.className = "when"; w.textContent = "desde " + agoTs(a.start);
-    d.append(l, m, w); box.append(d);
+    const b = document.createElement("button"); b.type = "button"; b.textContent = a.acked ? "unACK" : "ACK";
+    b.title = a.acked ? `Vista ${agoTs(a.acked)}. Pulsa para que vuelva a contar como pendiente` : "Darla por vista: sigue aquí, pero deja de contar en la pestaña";
+    b.setAttribute("aria-label", `${b.textContent}: ${a.message}`);
+    b.onclick = async () => {
+      b.disabled = true;
+      try { const r = await api("/api/panel/aviso", { id: a.id, ack: !a.acked }); renderAlerts(r.active); }
+      catch (err) { b.disabled = false; toast(err.message); }
+    };
+    d.append(l, m, w, b); box.append(d);
   }
   setBadge(list);
 }
-function setBadge(list) {
+function setBadge(all) {
+  const list = all.filter((a) => !a.acked);
   const b = $("#alertBadge");
   b.hidden = !list.length; b.textContent = list.length;
   b.className = "badge" + (list.some((a) => a.severity === "critical") ? "" : " warning");
-  b.title = list.length ? `${list.length} alerta(s) activa(s)` : "";
+  b.title = list.length ? `${list.length} alerta(s) sin ACK` : "";
 }
 async function pollAlerts() {
   try { const r = await api("/api/panel/avisos"); setBadge(r.active); showLogTab(r.logs); } catch {}
@@ -1751,7 +1762,7 @@ async function loadEvents() {
     $("#eventTable").innerHTML = "<tr><th>Cuándo</th><th>Tipo</th><th>Qué pasó</th><th class='num'>Duración</th></tr>" +
       (rows.length ? rows.map((a) => {
         const [icon, label] = LEVEL[a.severity] || LEVEL.warning;
-        const d = a.end == null ? "sigue activa" : a.end === a.start ? "—" : dur(a.end - a.start);
+        const d = a.end == null ? "sigue activa" + (a.acked ? " (ACK)" : "") : a.end === a.start ? "—" : dur(a.end - a.start);
         return `<tr><td>${esc(fmtFull(a.start))}</td><td><span class="st">${statusIcon(icon)}${esc(label)}</span></td><td>${esc(a.message)}</td><td class="num">${esc(d)}</td></tr>`;
       }).join("") : `<tr><td colspan="4" class="muted">Sin alertas ni eventos en los últimos 7 días.</td></tr>`);
   } catch (err) { toast(err.message); }
@@ -1807,14 +1818,14 @@ async function loadLogs() {
 }
 function drawLogAps(r) {
   const box = $("#logAps"), off = r.aps.filter((a) => a.state === "stale");
-  box.innerHTML = r.demo ? "" : off.map((a) => `<div class="logsrc"><b>${esc(a.name)}</b><span class="grow meta">Envía sus registros a ${esc(a.to)}, una dirección que este equipo ya no tiene (ahora es ${esc(a.own_ip)})</span>
+  box.innerHTML = r.demo ? "" : off.map((a) => `<div class="logsrc"><b>${esc(a.name)}</b><span class="grow meta">Envía sus registros a ${esc(a.to)}, una dirección que este equipo ya no tiene (ahora es ${esc(a.own_ip)}).${a.auto ? " uapman lo corregirá solo en unos minutos." : ""}</span>
     <button type="button" data-mac="${esc(a.mac)}">Corregir</button></div>`).join("");
   box.onclick = async (e) => {
     const b = e.target.closest("button"); if (!b || logBusy) return;
     const a = r.aps.find((x) => x.mac === b.dataset.mac), ap = aps.find((x) => x.mac === a.mac && x.status === "ok");
     if (!ap) return toast(`${a.name} no está en línea`);
     if (saving) return toast("Espera a que termine el cambio en curso");
-    if (!confirm(`${a.name} enviará sus registros a uapman (${a.own_ip}:${r.port}).\n\nEl AP se reiniciará: alrededor de 1,5 minutos sin WiFi. ¿Continuar?`)) return;
+    if (!confirm(`${a.name} enviará sus registros a uapman (${a.own_ip}:${r.port}).\n\n${isOw(ap) ? "El AP no se reinicia." : "El AP se reiniciará: alrededor de 1,5 minutos sin WiFi."} ¿Continuar?`)) return;
     logBusy = a.mac; b.disabled = true; b.dataset.label = b.textContent; b.innerHTML = '<span class="spin"></span>Guardando…';
     try {
       const x = await api("/api/ap/apply", { ip: ap.ip, changes: { syslog_ip: a.own_ip, syslog_port: String(r.port) } });
