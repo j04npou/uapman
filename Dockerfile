@@ -13,7 +13,7 @@ ARG GID=1000
 RUN groupadd -g ${GID} uapman && useradd -m -u ${UID} -g uapman uapman
 
 WORKDIR /app
-COPY server.py openwrt.py demo.py index.html login.html LICENSE ./
+COPY server.py openwrt.py demo.py index.html login.html icon.svg icon.png LICENSE ./
 RUN mkdir -p /data/backups /data/state && chown -R uapman:uapman /data && chmod 700 /data/state
 
 USER uapman

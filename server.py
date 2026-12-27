@@ -2657,6 +2657,10 @@ def cli_set_password():
     print(f"Guardado en {AUTH_FILE}. Si el gestor está en marcha, las sesiones abiertas se cierran al reiniciarlo.")
 
 
+# icon.png es el mismo dibujo para la pantalla de inicio del móvil, que no admite SVG.
+ICONS = {"/icon.svg": "image/svg+xml", "/icon.png": "image/png"}
+
+
 class Handler(BaseHTTPRequestHandler):
     # Registro: no se anotan las consultas periódicas que salen bien (serían miles al día);
     # sí los cambios (POST), los errores y lo demás, con la IP de quien pide.
@@ -2692,11 +2696,11 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
-    def send_page(self, name):
+    def send_page(self, name, ctype="text/html; charset=utf-8"):
         with open(os.path.join(BASE, name), "rb") as f:
             body = f.read()
         self.send_response(200)
-        self.send_header("Content-Type", "text/html; charset=utf-8")
+        self.send_header("Content-Type", ctype)
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
         self.wfile.write(body)
@@ -2744,6 +2748,8 @@ class Handler(BaseHTTPRequestHandler):
             if url.path == "/api/session":
                 return self.send_json({"user": self.user(), "configured": load_auth() is not None,
                                        "can_setup": load_auth() is None and self.is_local()})
+            if url.path in ICONS:   # también sin sesión: salen en la página de entrada
+                return self.send_page(url.path[1:], ICONS[url.path])
             if not self.user():
                 if url.path in ("/", "/index.html"):
                     return self.send_page("login.html")

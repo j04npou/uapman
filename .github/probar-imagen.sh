@@ -5,7 +5,7 @@ set -eu
 img=$1
 run() { docker run --rm --network none ${2:+--platform "$2"} --entrypoint sh "$img" -c "$1"; }
 files=$(run 'ls -A /app | tr "\n" " "; find /data -type f' "${2:-}")
-[ "$files" = "LICENSE demo.py index.html login.html openwrt.py server.py " ] || { echo "La imagen lleva otros archivos: $files"; exit 1; }
+[ "$files" = "LICENSE demo.py icon.png icon.svg index.html login.html openwrt.py server.py " ] || { echo "La imagen lleva otros archivos: $files"; exit 1; }
 run 'uname -m; ssh -V; for x in sshpass nmap ip ping openssl; do command -v $x >/dev/null || { echo "falta $x"; exit 1; }; done; [ "$(id -u)" != 0 ]' "${2:-}"
 id=$(docker run -d --network none ${2:+--platform "$2"} "$img")
 trap 'docker rm -f "$id" >/dev/null' EXIT
