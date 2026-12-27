@@ -264,7 +264,7 @@ def fields(uci):
          "tz": sy.get("zonename") or "UTC", "ntp": ntp.get("server", "") if ntp.get("enabled", "1") == "1" else "",
          "country": next((k for k, v in ISO.items() if v == cc), cc),
          "ssid": main.get("ssid", ""), "psk": main.get("psk", ""), "hidden": main.get("hidden", False),
-         "isolate": main.get("isolate", False), "on": main.get("on", False),
+         "isolate": main.get("isolate", False), "on": main.get("on", False), "main_bands": main.get("bands", []),
          "dtim": first.get("dtim_period", "2"), "uapsd": first.get("uapsd") == "1", "mcast": first.get("multicast_to_unicast") == "1",
          "macfilter": first["macfilter"] if first.get("macfilter") in ("allow", "deny") else "off",
          "macs": sorted(first.get("maclist", "").lower().split()),
@@ -712,6 +712,31 @@ def plan(out, changes, check_ssid, check_psk, host_re, timezones, ip=""):
                 for sec in secs:
                     put("wireless", sec, "macfilter", None if pol == "off" else pol)
                     put("wireless", sec, "maclist", macs)
+    bands = {}   # banda → su radio
+    for name in sfx.values():
+        bands.setdefault(w[name].get("band", ""), name)
+    fresh = lambda: next(f"uapman_w{i}" for i in range(1, 99) if f"uapman_w{i}" not in w and f"uapman_w{i}" not in radio_of)
+    main_secs = main["id"].split("+") if main else []
+    if "main_bands" in changes and changes["main_bands"] != now["main_bands"]:
+        want = changes["main_bands"]
+        if not main or not isinstance(want, list) or not want or any(z not in bands for z in want) or len(set(want)) != len(want):
+            raise Invalid("banda no válida en la red principal")
+        have = {w[radio_of[sec]].get("band", ""): sec for sec in main_secs}
+        first = simulate(uci, cmds)["wireless"][main_secs[0]]   # con los demás cambios ya puestos
+        gone += [sec for z, sec in have.items() if z not in want]
+        main_secs = [sec for z, sec in have.items() if z in want]
+        for z in want:
+            if z in have:
+                continue
+            sec = fresh()
+            cmds.append(("set", "wireless", sec, None, "wifi-iface"))
+            for k, v in {**first, "device": bands[z]}.items():
+                if k == "maclist":
+                    cmds.extend(("add_list", "wireless", sec, k, m) for m in v.split())
+                elif k not in (".type", "disabled"):
+                    cmds.append(("set", "wireless", sec, k, v))
+            radio_of[sec], on[sec] = bands[z], on[main["id"].split("+")[0]]
+            main_secs.append(sec)
     if "nets" in changes:
         want, left = changes["nets"], {n["id"]: n for n in nets[1:]}
         if not main:
@@ -720,9 +745,6 @@ def plan(out, changes, check_ssid, check_psk, host_re, timezones, ip=""):
             raise Invalid("lista de redes no válida")
         if len(want) > max(MAX_NETS, len(left)):
             raise Invalid(f"como mucho {MAX_NETS} redes adicionales por AP")
-        bands = {}
-        for name in sfx.values():
-            bands.setdefault(w[name].get("band", ""), name)
         for x in want:
             n, guest, vlan = left.pop(x.get("id"), None), x.get("guest") is True, str(x.get("vlan") or "").strip()
             ssid, psk = check_ssid(str(x.get("ssid") or "")), None if x.get("open") else str(x.get("psk") or "")
@@ -750,7 +772,7 @@ def plan(out, changes, check_ssid, check_psk, host_re, timezones, ip=""):
             for z in on_bands:
                 if z in have:
                     continue
-                sec = next(f"uapman_w{i}" for i in range(1, 99) if f"uapman_w{i}" not in w and f"uapman_w{i}" not in radio_of)
+                sec = fresh()
                 enc = w[next(iter(have.values()))].get("encryption", "") if n and not n["open"] else ""
                 if n and not n["open"] and not re.match("psk|sae", enc):
                     raise Invalid(f"la red «{n['ssid']}» usa otro tipo de seguridad: se cambia en LuCI")
@@ -765,8 +787,8 @@ def plan(out, changes, check_ssid, check_psk, host_re, timezones, ip=""):
                 cmds.extend(("set", "wireless", sec, k, v) for k, v in new.items())
                 radio_of[sec], on[sec] = bands[z], y["on"]
         gone += [sec for n in left.values() for sec in n["id"].split("+")]
-        for sec in gone:
-            on.pop(sec)
+    for sec in gone:
+        on.pop(sec)
     # Para la página, una red está encendida o no. En OpenWrt cuentan la red y su radio: la radio sigue a sus redes.
     if on != before:
         for name in sfx.values():
@@ -798,6 +820,9 @@ def plan(out, changes, check_ssid, check_psk, host_re, timezones, ip=""):
 
     new = simulate(uci, cmds)
     after = fields(new)
+    # La principal es la primera red de la primera banda: si deja de serlo, sus ajustes pasarían a ser los de otra.
+    if main and not set(networks(new["wireless"])[0]["id"].split("+")) & set(main_secs):
+        raise Invalid(f"la red principal tiene que seguir en {BANDS[next(iter(bands))]} mientras haya otras redes en esa banda")
     for name, x in ordered_radios(new["wireless"]):
         if after["width" + x] == "40" and after["channel" + x] == "165":
             raise Invalid("el canal 165 solo admite 20 MHz")

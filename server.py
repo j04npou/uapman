@@ -595,7 +595,7 @@ FIELDS = [("name", "Nombre del AP"), ("ssid", "Red WiFi (SSID)"), ("psk", "Contr
           ("isolate", "Aislar clientes"), ("syslog_ip", "Syslog remoto"), ("syslog_port", "Puerto de syslog"),
           ("nets", "Redes adicionales")]
 # Solo en los AP con OpenWrt: la segunda banda y encender o apagar la red principal
-FIELDS_OWRT = [("on", "Red principal encendida")] + [(f"{k}_{b}", f"{t} ({n})") for b, n in (("5g", "5 GHz"), ("6g", "6 GHz"))
+FIELDS_OWRT = [("on", "Red principal encendida"), ("main_bands", "Banda de la red principal")] + [(f"{k}_{b}", f"{t} ({n})") for b, n in (("5g", "5 GHz"), ("6g", "6 GHz"))
                                                      for k, t in (("channel", "Canal"), ("width", "Ancho de canal"), ("txpower", "Potencia"))]
 
 
@@ -672,6 +672,8 @@ def show_field(k, v):
         return v or "(desactivado)"
     if isinstance(v, bool):
         return "sí" if v else "no"
+    if k == "main_bands":
+        return " y ".join(owrt.BANDS.get(b, b) for b in v) or "—"
     if isinstance(v, list):
         return ", ".join(v) or "(ninguna)"
     if k == "width":
@@ -708,7 +710,16 @@ def drift(e, cfg_text, mgmt_text="", active=None):
             x["active"] += " (otra contraseña)"
     old = cfg_dict(e.get("system_cfg") or "")
     other = sorted(k for k in set(old) | set(d) if old.get(k) != d.get(k)) if old else []
-    return {"drift": diffs, "other": other, "updated": e.get("updated")}
+    return {"drift": diffs, "other": other, "updated": e.get("updated"), "fresh": inv_fresh(e)}
+
+
+def inv_fresh(e):
+    """¿Acaba de entrar en el inventario y aún no se ha guardado nada en él? La página ofrece copiarle la de otro AP."""
+    try:
+        added, updated = (datetime.datetime.fromisoformat(e[k]).timestamp() for k in ("added", "updated"))
+    except (KeyError, TypeError, ValueError):
+        return False
+    return abs(updated - added) < 5 and time.time() - added < 7 * 86400
 
 
 def inv_platform(e, now):
@@ -1054,6 +1065,109 @@ def inv_apply_saved(ip):
         if diff & set(group):
             diff |= set(group) & set(want)
     return ap_apply(ip, {k: want[k] for k in diff})
+
+
+def inv_copy(ip, src, with_name, with_ip):
+    """La configuración guardada de otro AP, traducida a lo que admite el de esa IP. No escribe nada: la página la pone como
+    cambios sin guardar. Devuelve {"values": ajustes, "notes": lo que no se ha podido copiar igual}."""
+    s = inv_load(src)
+    if not s or not s.get("desired"):
+        raise APError("ese AP no tiene configuración guardada")
+    info = ap_info(ip)
+    if info["mac"] == s["mac"]:
+        raise APError("es el mismo AP")
+    w, ow, was_ow, notes = s["desired"], info.get("platform") == "openwrt", s.get("platform") == "openwrt", []
+    if ow and not info["nets_info"]:
+        raise APError("este AP no tiene ninguna red WiFi: crea la primera en su página, LuCI")
+    v = {k: w[k] for k in ("ssid", "hidden", "isolate", "dtim", "uapsd", "mcast", "macfilter", "macs") if k in w}
+    here = [r["band"] for r in info["radios"]] if ow else ["2g"]
+    both = lambda bands: " y ".join(owrt.BANDS.get(b, b) for b in bands)
+
+    # Red principal
+    if w.get("psk"):
+        v["psk"] = w["psk"]
+    else:
+        notes.append(f"«{w.get('ssid', '')}» estaba abierta: revisa su contraseña.")
+    main = w.get("main_bands") or (owrt.networks(owrt.uci_dict(s.get("system_cfg") or "")["wireless"]) or [{}])[0].get("bands") if was_ow else ["2g"]
+    main = main or here
+    mine = [b for b in here if b in main] or here
+    if set(main) - set(mine):
+        notes.append(f"«{w.get('ssid', '')}» emitía en {both(main)}; en este AP, en {both(mine)}.")
+    if ow:
+        v.update(on=w.get("on", True), main_bands=mine)
+    elif not w.get("on", True):
+        notes.append(f"«{w.get('ssid', '')}» estaba apagada; en este AP la red principal siempre está encendida.")
+
+    # Redes adicionales. Las que ya existen con ese nombre se reaprovechan.
+    nets, used, old = [], [(v.get("ssid"), b) for b in mine], {x["ssid"]: x["id"] for x in info["adv"]["nets"] if x.get("id")}
+    for x in w.get("nets") or []:
+        y = {k: x.get(k) for k in ("ssid", "psk", "open", "hidden", "guest", "isolate", "vlan")}
+        was = x.get("bands") or ["2g"]
+        bands = [b for b in here if b in was]
+        if not bands:
+            notes.append(f"«{x['ssid']}» no se copia: era de {both(was)} y este AP no tiene esa banda.")
+            continue
+        if any((x["ssid"], b) in used for b in bands) and x.get("on", True):
+            notes.append(f"«{x['ssid']}» no se repite: ya hay otra con ese nombre en {both(bands)}.")
+            continue
+        if not ow and not x.get("on", True):
+            notes.append(f"«{x['ssid']}» no se copia: estaba apagada, y este AP no permite tener redes apagadas.")
+            continue
+        if len(nets) == MAX_NETS:
+            notes.append(f"«{x['ssid']}» no se copia: caben {MAX_NETS} además de la principal.")
+            continue
+        if ow:
+            y.update(on=x.get("on", True), bands=bands)
+            if x["ssid"] in old:
+                y["id"] = old.pop(x["ssid"])
+            if y["guest"] and y["vlan"]:
+                notes.append(f"«{x['ssid']}» era de invitados con la VLAN {y['vlan']}: aquí no se pueden combinar, y queda de invitados sin VLAN.")
+                y["vlan"] = ""
+        used += [(x["ssid"], b) for b in bands]
+        nets.append(y)
+    v["nets"] = nets
+
+    # Radio: banda a banda, y solo lo que este AP admite
+    radios = info["radios"] if ow else [{"sfx": "", "band": "2g", "band_name": "2,4 GHz", "widths": ["20", "40"],
+                                         "channels": [{"channel": i} for i in range(1, 14)], "txpowers": list(range(4, info["txpower_max"] + 1))}]
+    if was_ow:
+        first = owrt.uci_dict(s.get("system_cfg") or "")["wireless"]
+        from_ = {first[n].get("band"): x for n, x in owrt.ordered_radios(first)}
+    else:
+        from_ = {"2g": ""}
+    for r in radios:
+        if r["band"] not in from_:
+            notes.append(f"El otro AP no tenía {r['band_name']}: esa banda se queda sin las redes copiadas. Para usarla, elige las dos bandas en cada red.")
+            continue
+        for k, free, ok, text in (("channel", "0", [str(c["channel"]) for c in r["channels"]], "el canal {}"),
+                                  ("width", None, r["widths"], "{} MHz de ancho"),
+                                  ("txpower", "auto", [str(t) for t in r["txpowers"]], "{} dBm de potencia")):
+            x = w.get(k + from_[r["band"]])
+            if x is None:
+                continue
+            if x == free or x in ok:
+                v[k + r["sfx"]] = x
+            else:
+                notes.append(f"Este AP no admite {text.format(x)} en {r['band_name']}: se queda como está.")
+    if w.get("country") in COUNTRIES:
+        v["country"] = w["country"]
+
+    # Sistema y red
+    if w.get("tz") in TIMEZONES:
+        v["tz"] = w["tz"]
+    if "ntp" in w:   # el firmware de Ubiquiti solo admite un servidor
+        v["ntp"] = w["ntp"] if ow else (w["ntp"].split() or [""])[0]
+    if not ow or info["led_name"]:
+        v["led"] = w.get("led", True)
+    ours = str(w.get("syslog_port")) == str(SYSLOG_PORT) and w.get("syslog_ip")
+    v.update(syslog_ip=info["syslog_self"]["ip"] if ours else w.get("syslog_ip", ""), syslog_port=str(w.get("syslog_port") or "514"))
+    if with_name:
+        v["name"] = w.get("name", "")
+    if with_ip and w.get("ipmode") == "static":
+        v.update({k: w.get(k, "") for k in ("ipmode", "ip", "netmask", "gateway", "dns1", "dns2")})
+    elif w.get("ipmode") == "static":
+        notes.append(f"El otro AP tenía la IP fija {w.get('ip', '')}: no se ha copiado.")
+    return {"values": v, "notes": notes, "from": ap_label(s)}
 
 
 def inv_forget(mac):
@@ -2737,10 +2851,12 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send_json({"aps": neighbors_for(inv_load(mac))})
             if path == "/api/inventory/forget" and not DEMO:
                 return self.send_json(inv_forget(str(data.get("mac") or "").lower()))
-            if DEMO and path in ("/api/inventory/forget", "/api/inventory/adopt", "/api/inventory/apply-saved",
+            if DEMO and path in ("/api/inventory/forget", "/api/inventory/adopt", "/api/inventory/apply-saved", "/api/inventory/copy",
                                  "/api/ap/creds", "/api/ap/apply", "/api/ap/verify", "/api/ap/action"):
                 raise APError(DEMO_MSG)
             ip = self.ip_param(data.get("ip"))
+            if path == "/api/inventory/copy":
+                return self.send_json(inv_copy(ip, str(data.get("from") or "").lower(), data.get("name") is True, data.get("fixed_ip") is True))
             if path in ("/api/inventory/adopt", "/api/inventory/apply-saved") and is_owrt(ip):
                 return self.send_json(owrt_adopt(ip) if path == "/api/inventory/adopt" else owrt_apply_saved(ip))
             if path in ("/api/ap/apply", "/api/ap/verify", "/api/ap/action") and is_owrt(ip):

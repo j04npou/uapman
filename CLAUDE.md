@@ -61,7 +61,7 @@ Adding an AP setting touches: `fields_adv` (or `fields_from_cfg`), `adv_changes`
 - When the management IP changes, `owrt_where` finds the AP by MAC before sending credentials.
 - Anonymous uci sections are renumbered when another is deleted, so deletions go last and comparisons ignore network ids (`without_ids`, `same_field`).
 - The neighbour scan (`SCAN_CMD`) doesn't disconnect clients; `neighbors_for` returns one entry per band.
-- `openwrt.fields` returns the same logical fields as `fields_from_cfg`/`fields_adv`, so the page, `desired` and `drift` are shared; `isOw(ap)` in `index.html` marks the few differences. A second band adds suffixed fields (`channel_5g`…, labels in `FIELDS_OWRT`), `on` turns a network on or off, and identical networks on two bands are shown as one (`id` = `section+section`).
+- `openwrt.fields` returns the same logical fields as `fields_from_cfg`/`fields_adv`, so the page, `desired` and `drift` are shared; `isOw(ap)` in `index.html` marks the few differences. A second band adds suffixed fields (`channel_5g`…, labels in `FIELDS_OWRT`), `on` turns a network on or off, `main_bands` picks the main network's bands (it must stay the first network of the first band), and identical networks on two bands are shown as one (`id` = `section+section`).
 - An AP with several radios leaves `samples.cu` empty and stores channel usage per band in `rsamples`. CPU and channel usage are computed from counter differences between two readings, so the first one is empty.
 - `quality` estimates client satisfaction (Ubiquiti's formula is not public). Client names come from DHCP requests: `_NAMES` (in `STATS_CMD`) keeps a second, mute `dnsmasq` running in the AP's memory that dumps them, and `dhcp_names` parses the dump. Nothing is installed on the AP; keep it that way. mDNS (`name_clients`) and `maker` are the fallbacks.
 - WiFi keys are sent to the page (shown masked with a «Ver» button), as with Ubiquiti APs. The SSH password never is.
@@ -69,6 +69,8 @@ Adding an AP setting touches: `fields_adv` (or `fields_from_cfg`), `adv_changes`
 ### Identity, credentials and inventory
 
 APs are identified by MAC, never by IP. `state/aps/<mac>.json` holds the SSH credentials, the `desired` logical fields and the full `system_cfg`; `drift` compares these with the active config. `IP_MAC` maps an IP to a verified MAC, and stored credentials are used only for an IP verified this way, so they aren't sent to another device that inherited the address. `inv_public` never exposes the SSH password. `locate_aps` finds APs that changed IP through the ARP table, then ping, then a rate-limited nmap scan (hence `network_mode: host`).
+
+`inv_copy` (`/api/inventory/copy`) translates the saved config of an offline AP to what another AP supports (other firmware, bands, limits) and returns it with notes on what couldn't be copied. It writes nothing: the page loads it into `drafts[mac]` and it is saved like any other edit. When adding a setting, consider it there too.
 
 ### Background threads and storage
 

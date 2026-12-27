@@ -146,6 +146,7 @@
   #askDlg .actions { justify-content: flex-end; }
   button.primary.danger { background: var(--err); border-color: var(--err); color: var(--panel); }
   .drift { margin: 4px 0 16px; padding: 12px 14px; border-radius: 10px; font-size: 14px; }
+  .drift ul { margin: 8px 0 0; padding-left: 20px; } .drift li { margin: 3px 0; }
   .drift.ok { background: var(--ok-bg); color: var(--ok); }
   .drift.warn { background: var(--warn-bg); color: var(--text); border: 1px solid var(--warn); }
   .drift table { width: 100%; table-layout: fixed; border-collapse: collapse; margin: 8px 0; font-size: 13px; }
@@ -336,6 +337,16 @@
     <div class="actions"><button id="askNo" value="">Cancelar</button><button id="askYes" class="primary" value="si"></button></div>
   </form>
 </dialog>
+<dialog id="copyDlg" aria-labelledby="copyTitle">
+  <form method="dialog" id="copyForm">
+    <h3 id="copyTitle">Cargar la configuración de otro AP</h3>
+    <div class="hint">Aún no se cambia nada en el AP: podrás revisarla antes de guardar.</div>
+    <div class="field"><label for="c-from">AP sin conexión</label><select id="c-from"></select></div>
+    <div class="field"><label class="check"><input type="checkbox" id="c-name" checked> Copiar también su nombre</label></div>
+    <div class="field"><label class="check"><input type="checkbox" id="c-ip"> Copiar también su IP fija, si la tenía</label><div class="hint">Solo si el otro AP no va a volver a la red: no puede haber dos con la misma.</div></div>
+    <div class="actions"><button class="primary" type="submit" id="copyGo">Cargar</button><button type="button" id="copyNo">Cancelar</button></div>
+  </form>
+</dialog>
 <dialog id="pwDlg">
   <form id="pwForm" method="dialog">
     <h3>Contraseña del gestor</h3>
@@ -446,7 +457,7 @@ function toast(msg, ms = 3500) {
 }
 // Confirmación propia, en lugar de confirm(): true si se acepta. Escape, Cancelar o pulsar fuera es «no». A diferencia de
 // confirm() no detiene la página, así que mientras está abierta no se recarga nada (asking). Si hay dos, van una tras otra.
-const asking = () => $("#askDlg").open;
+const asking = () => $("#askDlg").open || $("#copyDlg").open;
 let askLast = Promise.resolve();
 function ask(title, text, yes, { danger = false, no = "Cancelar" } = {}) {
   return askLast = askLast.then(() => new Promise((done) => {
@@ -640,6 +651,7 @@ function renderPanel() {
     <div class="ap-head">
       <div id="apTitle"></div>
       <div class="ap-acts">
+        ${spares(ap).length ? '<button type="button" id="copyBtn" title="Copia la configuración guardada de un AP que ya no está en la red">Cargar de otro AP…</button>' : ""}
         <button type="button" id="locBtn" title="Hace parpadear el LED para encontrar el AP">${locating.has(ap.ip) ? "Dejar de localizar" : "Localizar"}</button>
         <button type="button" class="danger" id="rebootBtn">Reiniciar</button>
       </div>
@@ -652,6 +664,7 @@ function renderPanel() {
     <div class="savebar" id="saveBar" hidden></div>`;
   $("#closeBtn").onclick = () => select(null);
   $("#apNav").onclick = (e) => { const b = e.target.closest("button"); if (b) goSec(ap, b.dataset.s); };
+  if ($("#copyBtn")) $("#copyBtn").onclick = () => openCopy(ap.mac);
   $("#locBtn").onclick = async () => {
     const on = !locating.has(ap.ip);
     try { await api("/api/ap/action", { ip: ap.ip, action: on ? "locate" : "unlocate" }); on ? locating.add(ap.ip) : locating.delete(ap.ip); $("#locBtn").textContent = on ? "Dejar de localizar" : "Localizar"; toast(on ? "El LED del AP está parpadeando" : "Localización desactivada"); }
@@ -671,7 +684,8 @@ function drawHead(ap) {
     <div class="meta">${esc(ap.model)}${isOw(ap) ? " · OpenWrt" : ""} · ${esc(ap.ip)} · ${ap.status === "ok" ? "encendido " + uptime(ap.uptime) : esc(ap.error || "Sin conexión")}</div>`;
 }
 function drawDrift(ap) {
-  $("#apDrift").innerHTML = driftBox(ap);
+  $("#apDrift").innerHTML = copyBox(ap) + driftBox(ap);
+  if ($("#copyBtn2")) $("#copyBtn2").onclick = () => openCopy(ap.mac);
   if ($("#applySavedBtn")) $("#applySavedBtn").onclick = async () => {
     if (!await ask(`¿Aplicar la configuración guardada a ${title(ap)}?`, [isOw(ap) ? "La WiFi se cortará unos segundos." : "El AP se reiniciará (alrededor de 1,5 minutos sin WiFi).",
       dirtyKeys(ap).length ? "Se descartarán los cambios que tienes sin guardar." : ""], "Aplicar")) return;
@@ -690,7 +704,7 @@ const SECS = [["resumen", "Resumen"], ["redes", "Redes WiFi"], ["radio", "Radio"
 const FLD = {   // ajuste → [sección, nombre]
   ssid: ["redes", "Nombre de la red"], psk: ["redes", "Contraseña WiFi"], hidden: ["redes", "Red oculta"], isolate: ["redes", "Aislar clientes"],
   dtim: ["redes", "DTIM"], uapsd: ["redes", "U-APSD"], mcast: ["redes", "Multicast mejorado"], macfilter: ["redes", "Filtro MAC"], macs: ["redes", "Lista de MAC"],
-  nets: ["redes", "Redes adicionales"], on: ["redes", "Red encendida"], channel: ["radio", "Canal"], width: ["radio", "Ancho de canal"], txpower: ["radio", "Potencia"], country: ["radio", "País"],
+  nets: ["redes", "Redes adicionales"], main_bands: ["redes", "Banda de la red principal"], on: ["redes", "Red encendida"], channel: ["radio", "Canal"], width: ["radio", "Ancho de canal"], txpower: ["radio", "Potencia"], country: ["radio", "País"],
   ipmode: ["red", "Dirección IP"], ip: ["red", "IP"], netmask: ["red", "Máscara"], gateway: ["red", "Puerta de enlace"], dns1: ["red", "DNS 1"], dns2: ["red", "DNS 2"],
   name: ["sistema", "Nombre del AP"], tz: ["sistema", "Zona horaria"], ntp: ["sistema", "Servidor de hora"], led: ["sistema", "LED"],
   syslog_ip: ["sistema", "Registros"], syslog_port: ["sistema", "Registros"] };
@@ -702,11 +716,11 @@ const CTRY = { "724": "España", "250": "Francia", "620": "Portugal", "276": "Al
 const TZS = { "UTC": "UTC (sin zona)", "Europe/Madrid": "España peninsular y Baleares", "Atlantic/Canary": "Canarias",
               "Europe/Lisbon": "Portugal", "Europe/London": "Reino Unido", "Europe/Paris": "Francia" };
 const MAX_NETS = 3;
-const drafts = {};
+const drafts = {}, loaded = {};   // loaded[mac]: de qué AP se ha cargado el borrador y qué no se ha podido copiar
 let apSec = "resumen", openNet = null, moreOpen = false, apErr = null, saving = null;   // openNet: "main", nº de red o null
 
 const baseOf = (ap) => ({ ...(ap.adv || {}), nets: ap.adv?.nets || [], macs: (ap.adv?.macs || []).join("\n"),
-  name: ap.hostname, ssid: ap.ssid, psk: ap.psk, hidden: !!ap.hidden, channel: ap.channel, country: ap.country, main_bands: ap.nets_info && (ap.radios || []).filter((r) => ap.nets_info[0]?.bands.includes(r.band_name)).map((r) => r.band) });
+  name: ap.hostname, ssid: ap.ssid, psk: ap.psk, hidden: !!ap.hidden, channel: ap.channel, country: ap.country });
 const valsOf = (ap) => ({ ...baseOf(ap), ...drafts[ap.mac] });
 function dirtyKeys(ap) {
   const b = baseOf(ap), v = valsOf(ap);
@@ -733,7 +747,7 @@ function drawBar(ap) {
   bar.innerHTML = `<div class="what"><b>${names.length === 1 ? "1 cambio sin guardar" : names.length + " cambios sin guardar"}</b><span>${names.join(", ")}</span></div>
     <button type="button" id="dropBtn">Descartar</button>
     <button type="button" class="primary" id="saveBtn" title="${isOw(ap) ? "Unos segundos sin WiFi, sin reiniciar" : "Alrededor de 1,5 minutos sin WiFi"}">${isOw(ap) ? "Guardar" : "Guardar y reiniciar"}</button>`;
-  $("#dropBtn").onclick = () => { delete drafts[ap.mac]; apErr = null; openNet = null; drawSec(ap); };
+  $("#dropBtn").onclick = () => { delete drafts[ap.mac]; delete loaded[ap.mac]; apErr = null; openNet = null; drawSec(ap); drawDrift(ap); };
   $("#saveBtn").onclick = () => saveDraft(ap);
 }
 
@@ -765,7 +779,8 @@ function netsHtml(ap, v) {
   const main = () => `
     ${onF('data-f="on"', "f-on", v.on)}
     <div class="two">${inpF("ssid", "Nombre (SSID)", v.ssid, "", 'maxlength="32"')}
-      ${wrap("f-psk", "Contraseña", pskCtl("f-psk", 'data-f="psk"', v.psk), mainOpen ? "⚠ Ahora está abierta. Con contraseña pasará a WPA2." : "")}</div>
+      ${wrap("f-psk", "Contraseña", pskCtl("f-psk", 'data-f="psk"', v.psk), mainOpen ? "⚠ Ahora está abierta. Con contraseña pasará a WPA2." : "")}
+      ${two ? wrap("f-main_bands", "Banda", `<select id="f-main_bands" data-f="main_bands">${opts([[all.join(), all.map((z) => BANDN[z]).join(" y ")], ...all.map((z) => [z, `Solo ${BANDN[z]}`])], all.filter((z) => v.main_bands.includes(z)).join())}</select>`) : ""}</div>
     ${chkF("hidden", "Ocultar la red", v.hidden)}
     ${chkF("isolate", "Aislar clientes", v.isolate, "Los conectados a esta red no se ven entre sí (tampoco para enviar vídeo a una tele), pero siguen llegando al resto de tu red.")}
     <details class="more" ${moreOpen ? "open" : ""}><summary>Más opciones</summary>
@@ -788,7 +803,7 @@ function netsHtml(ap, v) {
       <button type="button" class="danger drop">Quitar esta red</button>`;
   };
   return `<h3>Redes WiFi</h3><p class="lead">${two ? "Las de una misma banda comparten su canal y su velocidad." : "Todas comparten el canal y la velocidad del AP."}</p>
-    <div class="nets">${netRow("main", { ...v, open: mainOpen, guest: false, vlan: "", ...more(0, mainOpen, info[0]?.security === "abierta") }, main)}${v.nets.map((x, i) => netRow(i, { ...x, ...more(at(x), x.open, info[at(x)]?.security === "abierta", x.bands) }, extra(x, i))).join("")}</div>
+    <div class="nets">${netRow("main", { ...v, open: mainOpen, guest: false, vlan: "", ...more(0, mainOpen, info[0]?.security === "abierta", v.main_bands) }, main)}${v.nets.map((x, i) => netRow(i, { ...x, ...more(at(x), x.open, info[at(x)]?.security === "abierta", x.bands) }, extra(x, i))).join("")}</div>
     <button type="button" id="netAdd" ${v.nets.length >= MAX_NETS ? "disabled" : ""}>+ Añadir red</button>
     ${v.nets.length >= MAX_NETS ? `<span class="meta"> Máximo ${MAX_NETS} además de la principal.</span>` : ""}`;
 }
@@ -863,12 +878,12 @@ function drawSec(ap, focusId) {
       return drawSec(ap, t.id);
     }
     if (t.dataset.f) {
-      const k = t.dataset.f; setVal(ap, k, val);
+      const k = t.dataset.f; setVal(ap, k, k === "main_bands" ? val.split(",") : val);
       if (k === "ipmode" && val === "static") {   // propuesta inicial: la IP que tiene ahora
         const v = valsOf(ap), gw = ap.ip.replace(/\.\d+$/, ".1");
         for (const [q, d] of [["ip", ap.ip], ["netmask", "255.255.255.0"], ["gateway", gw], ["dns1", gw]]) if (!v[q]) setVal(ap, q, d);
       }
-      if (["ipmode", "macfilter", "hidden", "isolate", "on"].includes(k)) drawSec(ap, t.id);
+      if (["ipmode", "macfilter", "hidden", "isolate", "on", "main_bands"].includes(k)) drawSec(ap, t.id);
       if (k === "ssid") t.closest(".net").querySelector(".nn").firstChild.textContent = val || "Red nueva";
     } else if (t.dataset.k) {
       const i = +t.closest("[data-i]").dataset.i, k = t.dataset.k, list = nets();
@@ -908,11 +923,11 @@ function checkDraft(v, dirty, b) {
   if (has("psk") && pskBad(v.psk)) return ["redes", "f-psk", "Entre 8 y 63 caracteres, sin acentos ni ñ.", "main"];
   if (has("macfilter", "macs") && v.macfilter === "allow" && !v.macs.trim()) return ["redes", "f-macs", "Pon al menos una MAC, o nadie podrá conectarse.", "main"];
   if (has("dtim") && !int(v.dtim, 1, 255)) return ["redes", "f-dtim", "Entre 1 y 255.", "main"];
-  if (has("nets", "ssid", "on")) for (const [i, x] of v.nets.entries()) {
+  if (has("nets", "ssid", "on", "main_bands")) for (const [i, x] of v.nets.entries()) {
     if (!x.ssid || bytes(x.ssid) > 32) return ["redes", `n-ssid${i}`, "Entre 1 y 32 caracteres.", i];
     // En OpenWrt vale repetir el nombre en otra banda, o en una red apagada
     const hit = (y, bands) => y.ssid === x.ssid && y.on !== false && x.on !== false && !(x.bands && bands && !x.bands.some((z) => bands.includes(z)));
-    if (hit(v, b.main_bands) || v.nets.some((y, j) => j < i && hit(y, y.bands))) return ["redes", `n-ssid${i}`, "Ya hay otra red con este nombre.", i];
+    if (hit(v, v.main_bands) || v.nets.some((y, j) => j < i && hit(y, y.bands))) return ["redes", `n-ssid${i}`, "Ya hay otra red con este nombre.", i];
     const was = x.id && b.nets.find((y) => y.id === x.id);
     if (!x.open && pskBad(x.psk) && !(was && !was.open && was.psk === x.psk)) return ["redes", `n-psk${i}`, "Entre 8 y 63 caracteres, sin acentos ni ñ.", i];
     if (x.vlan && !int(x.vlan, 2, 4094)) return ["redes", `n-vlan${i}`, "Entre 2 y 4094.", i];
@@ -958,7 +973,7 @@ async function applyTo(ap, send, clears) {
   const bar = { dataset: { label: "" }, disabled: false,
     set innerHTML(h) { saving = { mac: ap.mac, html: h }; drawBar(ap); },
     set textContent(_) { saving = null; drawBar(ap); },
-    done() { saving = null; if (clears) { delete drafts[ap.mac]; openNet = null; } } };
+    done() { saving = null; if (clears) { delete drafts[ap.mac]; delete loaded[ap.mac]; openNet = null; } } };
   bar.innerHTML = '<span class="spin"></span>Guardando en el AP…';
   try {
     const r = await send();
@@ -1036,6 +1051,34 @@ function driftBox(ap) {
       <button type="button" id="adoptBtn">Adoptar la activa como guardada</button></div>
   </div>`;
 }
+// ---- Cargar la configuración guardada de un AP que ya no está: se pone como cambios sin guardar ----
+const spares = (ap) => aps.filter((a) => a.saved && a.status === "offline" && a.mac !== ap.mac);
+function copyBox(ap) {
+  const l = loaded[ap.mac];
+  if (l) return `<div class="drift warn"><b>Cargada la configuración de ${esc(l.from)}</b><div class="hint">${dirtyKeys(ap).length ? "Aún no se ha guardado en este AP: revísala en cada sección y pulsa «Guardar»." : "Este AP ya la tiene igual: no hay nada que guardar."}</div>
+    ${l.notes.length ? `<ul>${l.notes.map((n) => `<li>${esc(n)}</li>`).join("")}</ul>` : ""}</div>`;
+  return ap.inv?.fresh && spares(ap).length ? `<div class="drift warn"><b>AP nuevo</b> <span class="hint">¿Sustituye a uno que ya no está? Puedes cargarle su configuración.</span>
+    <div class="actions"><button type="button" class="primary" id="copyBtn2">Cargar de otro AP…</button></div></div>` : "";
+}
+function openCopy(mac) {
+  const ap = aps.find((a) => a.mac === mac), list = ap ? spares(ap) : [];
+  if (saving) return toast("Espera a que termine el cambio en curso");
+  if (!list.length) return toast("No hay ningún AP sin conexión en la lista");
+  $("#copyForm").reset(); $("#c-from").replaceChildren(...list.map((a) => new Option(`${title(a)} · ${a.model} · visto ${ago(a.last_seen)}`, a.mac)));
+  $("#copyForm").onsubmit = async (e) => {
+    e.preventDefault();
+    const go = $("#copyGo"); go.disabled = true; go.textContent = "Cargando…";
+    try {
+      const r = await api("/api/inventory/copy", { ip: ap.ip, from: $("#c-from").value, name: $("#c-name").checked, fixed_ip: $("#c-ip").checked });
+      drafts[mac] = { ...r.values, macs: (r.values.macs || []).join("\n") }; loaded[mac] = r;
+      $("#copyDlg").close(); openNet = null; apErr = null; apSec = "redes";
+      const now = aps.find((a) => a.mac === mac); if (now && selected === now.ip) { drawDrift(now); drawSec(now); }
+    } catch (err) { toast("No se pudo cargar: " + err.message, 6000); }
+    go.disabled = false; go.textContent = "Cargar";
+  };
+  $("#copyDlg").showModal();
+}
+$("#copyNo").onclick = () => $("#copyDlg").close();
 async function forget(ap) {
   if (!await ask(`¿Olvidar ${title(ap)}?`, [`MAC: ${ap.mac}`, "Se borrarán del gestor sus credenciales SSH y su configuración guardada. El AP no se toca."], "Olvidar", { danger: true })) return;
   try {
