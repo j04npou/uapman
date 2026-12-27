@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="icon.svg" alt="Icono de uapman: un marciano en un platillo que emite WiFi" width="96" height="96">
+</p>
+
 # uapman — gestor de APs UniFi sin controlador
 
 ## Instalar sin descargar el código
