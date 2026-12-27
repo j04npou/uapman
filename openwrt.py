@@ -35,13 +35,18 @@ _CAPS = ("echo @@uci2; uci -X show firewall; uci -X show dhcp; echo @@ifaces; ub
 # Nombres de los clientes: los dicen al pedir su IP, y esas peticiones llegan a todos los AP. Las apunta el dnsmasq que ya trae
 # OpenWrt, en un proceso aparte que solo vive en memoria: con ese rango (de una red que no existe) y dhcp-ignore no contesta a
 # nadie. Si uapman deja de leerlo, se cierra solo al llenar 256 KB (ulimit). No se arranca si el propio AP reparte las IP de la LAN.
+# Para no perder ninguna mientras se leen, hay dos ficheros: antes de cerrar un proceso ya escucha el otro.
 _NAMES = ("D=/tmp/uapman-dhcp; echo @@dhcp; if [ \"$(uci -q get dhcp.lan.ignore)\" = 1 ] || ! uci -q get dhcp.lan >/dev/null; then "
-          "P=$(pgrep -f 'dumpfile=/tmp/uapman[-]dhcp'); "
-          "[ -n \"$P\" ] && [ $(wc -c < $D) -gt 24 ] && { kill $P; P=; }; "   # 24: la cabecera; hay peticiones que leer
-          "[ -z \"$P\" ] && { [ -s $D ] && { hexdump -ve '1/1 \"%02x\"' $D | head -c 200000; echo; }; rm -f $D; "
-          "( ulimit -f 512; exec dnsmasq -k --conf-file=/dev/null --port=0 --interface=br-lan --bind-interfaces "
-          "--dhcp-range=192.0.2.0,static --dhcp-ignore=tag:!nadie --dhcp-leasefile=/dev/null --pid-file= --dumpfile=$D "
-          "--dumpmask=0x1000 --log-facility=- ) >/dev/null 2>&1 </dev/null & }; fi; ")
+          "run() { ( ulimit -f 512; exec dnsmasq -k --conf-file=/dev/null --port=0 --interface=br-lan --bind-interfaces "
+          "--dhcp-range=192.0.2.0,static --dhcp-ignore=tag:!nadie --dhcp-leasefile=/dev/null --pid-file= --dumpfile=$D.$1 "
+          "--dumpmask=0x1000 --log-facility=- ) >/dev/null 2>&1 </dev/null & }; "
+          "out() { [ -s $D.$1 ] && { hexdump -ve '1/1 \"%02x\"' $D.$1 | head -c 200000; echo; }; rm -f $D.$1; }; "
+          "A=$(pgrep -f 'dumpfile=/tmp/uapman[-]dhcp.0'); B=$(pgrep -f 'dumpfile=/tmp/uapman[-]dhcp.1'); "
+          "if [ -z \"$A$B\" ]; then out 0; out 1; run 0; "
+          "else if [ -n \"$A\" ]; then N=0; M=1; P=$A; else N=1; M=0; P=$B; fi; "
+          "[ -n \"$A\" ] && [ -n \"$B\" ] && { kill $B; out 1; }; "   # no debería: una lectura anterior se cortó a medias
+          "[ $(wc -c < $D.$N) -gt 24 ] && { rm -f $D.$M; run $M; sleep 1; "   # 24: la cabecera; hay peticiones que leer
+          "[ -s $D.$M ] && { kill $P; out $N; }; }; fi; fi; ")
 INFO_CMD = "{ " + _BASE + _CAPS + _IFACES % "" + "} 2>/dev/null; true"
 STATS_CMD = ("{ " + _BASE + "echo @@cpu; head -n 1 /proc/stat; echo @@hosts; ubus call luci-rpc getHostHints; " + _NAMES
              + _IFACES % _STATS + "} 2>/dev/null; true")
