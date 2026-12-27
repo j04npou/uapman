@@ -1,0 +1,42 @@
+# Publica la imagen de Docker en ghcr.io al subir una etiqueta de versión:  git tag v1.2.3 && git push origin v1.2.3
+# Antes la prueba en cada procesador: si algo falla, no se publica nada.
+name: Imagen de Docker
+on:
+  push:
+    tags: ["v[0-9]+.[0-9]+.[0-9]+"]
+permissions:
+  contents: read
+  packages: write
+jobs:
+  imagen:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      IMAGEN: ghcr.io/${{ github.repository }}
+      PLATAFORMAS: linux/amd64 linux/arm64 linux/arm/v7   # PC y Raspberry Pi (64 y 32 bits)
+    steps:
+      - uses: actions/checkout@v7
+      - name: Preparar los demás procesadores
+        run: |
+          docker run --privileged --rm tonistiigi/binfmt --install arm64,arm
+          docker buildx create --use
+      - name: Construir y probar
+        run: |
+          for p in $PLATAFORMAS; do
+            echo "::group::$p"
+            docker buildx build --platform "$p" --load -t "prueba:${p//\//-}" .
+            sh .github/probar-imagen.sh "prueba:${p//\//-}" "$p"
+            echo "::endgroup::"
+          done
+      - name: Publicar
+        env:
+          CLAVE: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          echo "$CLAVE" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
+          v="${GITHUB_REF_NAME#v}"
+          docker buildx build --platform "${PLATAFORMAS// /,}" --provenance=false --push \
+            --label "org.opencontainers.image.version=$v" \
+            --label "org.opencontainers.image.licenses=GPL-3.0-or-later" \
+            --label "org.opencontainers.image.source=https://github.com/$GITHUB_REPOSITORY" \
+            --label "org.opencontainers.image.description=Gestor de puntos de acceso UniFi sin controlador" \
+            -t "$IMAGEN:$v" -t "$IMAGEN:${v%.*}" -t "$IMAGEN:latest" .
